@@ -212,9 +212,11 @@ class Agente:
         checkpointer: BaseCheckpointSaver | None = None,
         callbacks: list[BaseCallbackHandler] | None = None,
         max_vueltas: int = MAX_VUELTAS,
+        tags: list[str] | None = None,
     ):
         self.grafo = construir_grafo(modelo, marketplace, checkpointer, max_vueltas)
         self._callbacks = callbacks or []
+        self._tags = tags or []  # p. ej. ["eval"]: Langfuse los muestra como tags de la traza
         self._max_vueltas = max_vueltas
 
     def _config(self, seller_id: str, thread_id: str) -> dict:
@@ -225,6 +227,7 @@ class Agente:
             # Observabilidad: Langfuse agrupa las trazas por conversación y por
             # vendedor. Sin el handler de Langfuse estas claves no hacen nada.
             "run_name": "turno",
+            "tags": self._tags,
             "metadata": {"langfuse_session_id": thread_id, "langfuse_user_id": seller_id},
             # Red de seguridad por si falla decidir: llm+tools por vuelta + margen.
             "recursion_limit": 2 * self._max_vueltas + 6,
