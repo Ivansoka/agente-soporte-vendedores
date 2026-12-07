@@ -50,5 +50,5 @@ Dos reglas para no sacar conclusiones falsas:
 
 ## Resultados al 7/12
 
-- **Evals (47 turnos):** 12/12 casos OK en una corrida completa; p50 5,9 s; 0 % de errores técnicos; 9 % de rechazos por regla (los casos de orden ajena y cancelar despachada); costo USD 0,0007 por turno. El p95 (36 s) supera el umbral por las colas del plan gratis de Gemini, y "Evals OK" dio 96 % porque dos corridas las cortó la cuota (15 pedidos por minuto), no el agente.
+- **Evals (47 turnos, corrida de la mañana, con los 12 casos que había entonces):** 12/12 OK; p50 5,9 s; 0 % de errores técnicos; 9 % de rechazos por regla (los casos de orden ajena y cancelar despachada); costo USD 0,0007 por turno. El p95 (36 s) supera el umbral por las colas del plan gratis de Gemini, y "Evals OK" dio 96 % porque dos corridas las cortó la cuota (15 pedidos por minuto), no el agente.
 - **Prompt caching:** medido, no pegó con Gemini (`cache_read = 0` con prefijos de hasta 2.230 tokens).
