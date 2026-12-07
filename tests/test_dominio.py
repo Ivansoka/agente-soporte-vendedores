@@ -1,3 +1,4 @@
+from decimal import Decimal
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -17,7 +18,7 @@ T0 = datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc)
 def orden(estado: EstadoOrden) -> Orden:
     return Orden(
         id="1043", seller_id="S-100", estado=estado, producto="Auriculares",
-        cantidad=1, total=45999.0, moneda="ARS", creada=T0, actualizada=T0,
+        cantidad=1, total=Decimal("45999.00"), moneda="ARS", creada=T0, actualizada=T0,
     )
 
 

@@ -34,6 +34,7 @@ def _pool(url: str):
     from psycopg.rows import dict_row
     from psycopg_pool import ConnectionPool
 
+    pool = None
     try:
         pool = ConnectionPool(
             url,
@@ -45,6 +46,8 @@ def _pool(url: str):
         )
         pool.wait(timeout=5)  # falla acá si la base no responde
     except Exception as e:  # noqa: BLE001
+        if pool is not None:
+            pool.close()  # si no, sus hilos demoran ~20 s la salida
         raise ErrorConfiguracion(
             f"No se pudo conectar a Postgres (DATABASE_URL): {type(e).__name__}. "
             "¿Está corriendo el servicio postgres?"

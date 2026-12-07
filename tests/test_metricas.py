@@ -4,6 +4,7 @@ import json
 from datetime import datetime, timezone
 
 import pytest
+from decimal import Decimal
 
 from agente_soporte.dominio import Periodo, calcular_metricas, rango
 from agente_soporte.tools import crear_tools
@@ -31,8 +32,8 @@ def test_mes_actual(mp):
     # Diciembre: 1043 paid, 1044 new, 1045 shipped, 1048 paid, 1049 shipped.
     assert m.ordenes == 5
     assert m.ventas == 4  # la 1044 (new) todavía no es venta
-    assert m.facturacion == {"ARS": pytest.approx(347996.0)}
-    assert m.ticket_promedio == {"ARS": pytest.approx(86999.0)}
+    assert m.facturacion == {"ARS": Decimal("347996.00")}
+    assert m.ticket_promedio == {"ARS": Decimal("86999.00")}
     assert m.unidades == 4
     assert m.tasa_cancelacion == 0.0
 
@@ -69,3 +70,23 @@ def test_el_periodo_tiene_nombre_legible(mp):
     assert metricas(mp, Periodo.MES_ACTUAL).resumen()["periodo"] == "diciembre de 2026 (hasta hoy)"
     assert metricas(mp, Periodo.MES_ANTERIOR).resumen()["periodo"] == "noviembre de 2026"
     assert metricas(mp, Periodo.ULTIMOS_7_DIAS).resumen()["periodo"] == "últimos 7 días"
+
+
+def test_los_montos_son_decimal_exactos(mp):
+    # Con float, 0.1 + 0.2 != 0.3; con Decimal la suma de montos es exacta.
+    m = metricas(mp, Periodo.MES_ACTUAL)
+    assert all(isinstance(o.total, Decimal) for o in mp.ordenes_del_periodo(
+        "S-100", m.desde, m.hasta))
+
+
+def test_ticket_promedio_redondea_a_centavos():
+    from agente_soporte.dominio import EstadoOrden, Orden
+
+    def orden(i, total):
+        return Orden(str(i), "S-1", EstadoOrden.PAID, "x", 1, Decimal(total), "ARS", AHORA, AHORA)
+
+    desde, hasta = rango(Periodo.MES_ACTUAL, AHORA)
+    m = calcular_metricas([orden(1, "10.00"), orden(2, "10.00"), orden(3, "10.01")],
+                          Periodo.MES_ACTUAL, desde, hasta)
+    assert m.ticket_promedio["ARS"] == Decimal("10.00")  # 30.01 / 3 = 10.0033…
+    assert m.facturacion["ARS"] == Decimal("30.01")

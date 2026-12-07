@@ -228,7 +228,7 @@ class MarketplacePostgres:
 def _orden(f: dict) -> Orden:
     return Orden(
         id=f["id"], seller_id=f["seller_id"], estado=EstadoOrden(f["estado"]),
-        producto=f["producto"], cantidad=f["cantidad"], total=float(f["total"]),
+        producto=f["producto"], cantidad=f["cantidad"], total=f["total"],  # numeric → Decimal (psycopg)
         moneda=f["moneda"], creada=f["creada"], actualizada=f["actualizada"],
     )
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
 
 
@@ -70,7 +71,7 @@ class Orden:
     estado: EstadoOrden
     producto: str
     cantidad: int
-    total: float
+    total: Decimal  # plata en Decimal: float acumula errores de redondeo
     moneda: str
     creada: datetime
     actualizada: datetime
@@ -168,6 +169,11 @@ def nombre_periodo(periodo: Periodo, desde: datetime) -> str:
     return f"{mes} (hasta hoy)" if periodo is Periodo.MES_ACTUAL else mes
 
 
+def centavos(monto: Decimal) -> Decimal:
+    """Redondeo comercial a 2 decimales (0,005 → 0,01), no el del banquero."""
+    return monto.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
 # Venta = el comprador pagó. "new" todavía no; "cancelled" ya no.
 VENDIDAS = frozenset({EstadoOrden.PAID, EstadoOrden.SHIPPED, EstadoOrden.DELIVERED})
 
@@ -194,8 +200,8 @@ class Metricas:
     por_estado: dict[str, int]
     ventas: int
     unidades: int
-    facturacion: dict[str, float]  # por moneda
-    ticket_promedio: dict[str, float]
+    facturacion: dict[str, Decimal]  # por moneda
+    ticket_promedio: dict[str, Decimal]
     tasa_cancelacion: float  # canceladas / órdenes del período
     top_productos: list[dict] = field(default_factory=list)
 
@@ -220,7 +226,7 @@ def calcular_metricas(
     ordenes: list[Orden], periodo: Periodo, desde: datetime, hasta: datetime, top: int = 3
 ) -> Metricas:
     vendidas = [o for o in ordenes if o.estado in VENDIDAS]
-    facturacion: dict[str, float] = defaultdict(float)
+    facturacion: dict[str, Decimal] = defaultdict(Decimal)
     cantidad_por_moneda: Counter[str] = Counter()
     for o in vendidas:
         facturacion[o.moneda] += o.total
@@ -236,7 +242,7 @@ def calcular_metricas(
         ventas=len(vendidas),
         unidades=sum(o.cantidad for o in vendidas),
         facturacion=dict(facturacion),
-        ticket_promedio={m: facturacion[m] / n for m, n in cantidad_por_moneda.items()},
+        ticket_promedio={m: centavos(facturacion[m] / n) for m, n in cantidad_por_moneda.items()},
         tasa_cancelacion=canceladas / len(ordenes) if ordenes else 0.0,
         top_productos=[{"producto": p, "unidades": u}
                        for p, u in unidades_por_producto.most_common(top)],

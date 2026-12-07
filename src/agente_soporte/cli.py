@@ -100,7 +100,9 @@ class CLI:
             self.c.print(f"[yellow]Respuesta cancelada. Conversación nueva ({self.thread_id}).[/]")
             return
         except Exception as e:  # noqa: BLE001 — la CLI no se cae por un error inesperado
-            log.exception("Error en el turno")
+            # En pantalla, una línea; el traceback completo solo con LOG_LEVEL=DEBUG.
+            log.debug("Error en el turno", exc_info=True)
+            log.warning("Error en el turno: %s: %s", type(e).__name__, str(e)[:200])
             self.c.print(Panel(
                 f"Hubo un problema procesando tu mensaje: [bold]{type(e).__name__}[/]. "
                 "Probá de nuevo en un momento.",

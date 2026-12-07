@@ -123,12 +123,13 @@ data/politicas.json    6 políticas del marketplace
 
 | Garantía | Dónde | Por qué ahí |
 |---|---|---|
-| Los números son exactos | `calcular_metricas` en el dominio; el LLM solo los lee | Un LLM sumando montos se equivoca |
+| Los números son exactos | `calcular_metricas` en el dominio; el LLM solo los lee. Montos en `Decimal`, nunca `float` | Un LLM sumando montos se equivoca; `float` acumula errores de redondeo |
 | Un vendedor solo ve lo suyo | Tools + adaptador (`seller_id` de la sesión) | No depende del LLM |
 | Solo se cancela `new`/`paid` | Dominio | El LLM puede equivocarse; la regla no |
 | Confirmación antes de cancelar | `interrupt` dentro de `cancelar_orden` | Solo frena lo irreversible; ningún camino la saltea |
 | Una cancelación por paso | Guarda en `cancelar_orden` | Vale con cualquier proveedor |
 | Un vendedor no abre conversaciones ajenas | La memoria se guarda por `seller_id:thread_id` | Adivinar un ID no alcanza |
+| Un error inesperado no rompe la conversación | `run_turn` cierra los pedidos de tool que quedaron sin respuesta | Si no, la API rechaza el historial en cada turno siguiente |
 | Sin loops infinitos | Arista `decidir` → `derivar` | Salida prolija, no excepción |
 | Dos cancelaciones a la vez no se pisan | Transacción con `SELECT … FOR UPDATE` | La segunda espera y ve la orden ya cancelada |
 | El LLM caído no corta el turno | Respaldos en orden (`with_fallbacks`), pocos reintentos y tope de 60 s | Ante un 503 responde otro modelo y la CLI lo avisa |
@@ -176,10 +177,11 @@ Detalle completo en [`diseno.md`](diseno.md).
 
 ## Supuestos y límites
 
-- El marketplace es **simulado** (JSON en memoria): cada ejecución arranca limpia.
 - El marketplace es **propio y de ejemplo**: en Postgres con datos de seed, no una API real.
 - Sin `DATABASE_URL` (por ejemplo, corriendo fuera de Compose) todo vuelve a memoria: marketplace simulado desde el JSON y conversaciones en memoria.
 - Los **evals** usan siempre el marketplace simulado: cada caso necesita arrancar con datos limpios.
+- **Postgres guarda los cambios entre ejecuciones:** una cancelación confirmada queda hecha. Para volver a los datos de ejemplo: `python -m agente_soporte.seed`.
+- Las **métricas** se calculan en UTC: para un vendedor de Argentina, "este mes" cambia a las 21 h del último día.
 - El `seller_id` lo da la CLI; en producción saldría del token de sesión.
 - Las políticas son de ejemplo y viven en un JSON; si se agregan o cambian, el índice se recalcula al reiniciar la app.
 

@@ -149,6 +149,17 @@ def _tokens_del_turno(messages: list[AnyMessage]) -> dict:
     return total
 
 
+def cerrar_tool_calls(ultimo: AnyMessage, motivo: str) -> list[ToolMessage]:
+    """Un tool_call sin su ToolMessage deja el historial inválido: la API del
+    modelo rechaza la conversación. Esto genera las respuestas que faltan."""
+    if not (isinstance(ultimo, AIMessage) and ultimo.tool_calls):
+        return []
+    return [
+        ToolMessage(content=motivo, tool_call_id=tc["id"], name=tc["name"], status="error")
+        for tc in ultimo.tool_calls
+    ]
+
+
 def _ticket(config: dict) -> str:
     c = config.get("configurable", {})
     base = f"{c.get('seller_id')}:{c.get('thread_id')}:{os.urandom(4).hex()}"
@@ -191,16 +202,9 @@ def construir_grafo(
         return "tools"
 
     def derivar(state: State, config) -> dict:
-        ultimo = state["messages"][-1]
-        # Cerrar los tool_calls pendientes: un tool_call sin su ToolMessage
-        # deja el historial inválido y el próximo turno fallaría en la API.
-        cierres = [
-            ToolMessage(
-                content="No ejecutada: se alcanzó el límite de pasos del turno.",
-                tool_call_id=tc["id"], name=tc["name"], status="error",
-            )
-            for tc in getattr(ultimo, "tool_calls", [])
-        ]
+        cierres = cerrar_tool_calls(
+            state["messages"][-1], "No ejecutada: se alcanzó el límite de pasos del turno."
+        )
         aviso = AIMessage(
             content=MENSAJE_DERIVACION.format(ticket=_ticket(config)),
             additional_kwargs={"derivado": True},
@@ -261,7 +265,15 @@ class Agente:
         if pendiente:
             # Hay una cancelación esperando s/n: no se mezcla con otro mensaje.
             return pendiente
-        return self._ejecutar({"messages": [HumanMessage(mensaje)]}, config)
+        # Si el turno anterior se cortó con un error inesperado en una tool, el
+        # historial terminó en un pedido de tool sin respuesta: se cierra acá,
+        # así la conversación sigue en vez de fallar para siempre.
+        estado = self.grafo.get_state(config)
+        mensajes = estado.values.get("messages", []) if estado.values else []
+        cierres = cerrar_tool_calls(
+            mensajes[-1], "No ejecutada: el turno anterior se interrumpió por un error."
+        ) if mensajes else []
+        return self._ejecutar({"messages": [*cierres, HumanMessage(mensaje)]}, config)
 
     def resume(self, seller_id: str, thread_id: str, respuesta: str) -> Resultado:
         config = self._config(seller_id, thread_id)

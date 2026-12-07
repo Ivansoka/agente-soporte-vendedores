@@ -63,3 +63,20 @@ def test_otro_vendedor_no_ve_la_conversacion_aunque_sepa_el_id():
     ag = agente(crear_checkpointer(), responde("Tu orden 1043 está pagada."))
     ag.run_turn("S-100", thread, "¿y la 1043?")
     assert historial(ag, "S-200", thread) == []
+
+
+def test_base_caida_cierra_el_pool(monkeypatch):
+    import pytest
+
+    from agente_soporte.modelos import ErrorConfiguracion
+    from agente_soporte.persistencia import _pool
+
+    cerrados = []
+    import psycopg_pool
+
+    original = psycopg_pool.ConnectionPool.close
+    monkeypatch.setattr(psycopg_pool.ConnectionPool, "close",
+                        lambda self, *a, **k: (cerrados.append(1), original(self, *a, **k)))
+    with pytest.raises(ErrorConfiguracion):
+        _pool("postgresql://nadie:nada@127.0.0.1:1/nada")
+    assert cerrados

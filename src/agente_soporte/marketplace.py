@@ -16,6 +16,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import TypeVar
 
@@ -233,7 +234,8 @@ class MarketplaceSimulado:
 
 def cargar_datos(ruta: Path = RUTA_DATOS) -> tuple[list[Orden], list[Pregunta]]:
     """Datos de ejemplo: los usan el simulado y el seed de Postgres."""
-    datos = json.loads(Path(ruta).read_text(encoding="utf-8"))
+    # parse_float=Decimal: los montos no pasan nunca por float.
+    datos = json.loads(Path(ruta).read_text(encoding="utf-8"), parse_float=Decimal)
     return ([_orden_desde_json(o) for o in datos["ordenes"]],
             [_pregunta_desde_json(p) for p in datos["preguntas"]])
 

@@ -171,3 +171,34 @@ def test_sin_respaldo_el_error_sube(mp):
     ag = Agente(ModeloCaido(messages=iter([])), mp)
     with pytest.raises(ConnectionError):
         ag.run_turn("S-100", "t1", "hola")
+
+
+# ---------- Conversación que se cortó por un error inesperado ----------
+
+def test_error_inesperado_en_tool_no_rompe_la_conversacion():
+    from langchain_core.messages import AIMessage, ToolMessage
+    import pytest
+
+    from agente_soporte.marketplace import MarketplaceSimulado
+
+    class MPRoto(MarketplaceSimulado):
+        roto = True
+
+        def obtener_orden(self, *a):
+            if self.roto:
+                raise ValueError("bug inesperado")
+            return super().obtener_orden(*a)
+
+    mp = MPRoto(dormir=lambda s: None)
+    ag = Agente(ModeloFalso(messages=iter([
+        pide("consultar_orden", order_id="1043"), responde("Ahora sí."),
+    ])), mp)
+    with pytest.raises(ValueError):
+        ag.run_turn("S-100", "t1", "¿y la 1043?")
+    mp.roto = False
+
+    assert ag.run_turn("S-100", "t1", "probá de nuevo").texto == "Ahora sí."
+    msgs = ag.grafo.get_state(ag._config("S-100", "t1")).values["messages"]
+    pedido = next(m for m in msgs if isinstance(m, AIMessage) and m.tool_calls)
+    cierre = next(m for m in msgs if isinstance(m, ToolMessage))
+    assert cierre.tool_call_id == pedido.tool_calls[0]["id"] and cierre.status == "error"
