@@ -84,11 +84,15 @@ class CLI:
         mostradas = 0
         confirmacion = None
         try:
-            resultado: Resultado = self.agente.run_turn(self.seller_id, self.thread_id, mensaje)
+            # "pensando…" mientras espera al modelo: con 10–50 s de latencia, una
+            # pantalla quieta parece colgada.
+            with self.c.status("[dim]pensando…[/]"):
+                resultado: Resultado = self.agente.run_turn(self.seller_id, self.thread_id, mensaje)
             while isinstance(resultado, ConfirmacionPendiente):
                 mostradas = self._mostrar_tools(resultado.tools, mostradas)
                 confirmacion = self._pedir_confirmacion(resultado.datos)
-                resultado = self.agente.resume(self.seller_id, self.thread_id, confirmacion)
+                with self.c.status("[dim]pensando…[/]"):
+                    resultado = self.agente.resume(self.seller_id, self.thread_id, confirmacion)
         except KeyboardInterrupt:
             # Cortado a mitad de turno: el historial puede haber quedado con una
             # tool pedida y sin resultado. Se arranca una conversación limpia.
@@ -144,7 +148,12 @@ class CLI:
         partes = [f"⏱ {segundos:.1f} s"]
         if r.tokens.get("total_tokens"):
             partes.append(f"{r.tokens['total_tokens']:,} tokens".replace(",", "."))
-        costo = costo_usd(self.modelo, r.tokens)
+        modelo = self.modelo
+        if r.modelo and self.modelo and not r.modelo.endswith(self.modelo):
+            # Respondió el modelo de respaldo: se avisa y se calcula con su precio.
+            modelo = r.modelo.removeprefix("models/")
+            partes.append(f"[yellow]respaldo: {modelo}[/]")
+        costo = costo_usd(modelo, r.tokens)
         if costo is not None:
             partes.append(f"≈ USD {costo:.4f}")  # estimado; el costo real lo calcula Langfuse
         partes.append(f"{len(r.tools)} tools")

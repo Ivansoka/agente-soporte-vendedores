@@ -149,3 +149,25 @@ def test_cada_thread_tiene_su_historial(mp):
 def test_la_config_lleva_sesion_y_vendedor_para_langfuse(mp):
     cfg = agente(mp)._config("S-100", "t9")
     assert cfg["metadata"] == {"langfuse_session_id": "t9", "langfuse_user_id": "S-100"}
+
+
+# ---------- Modelo de respaldo ----------
+
+class ModeloCaido(ModeloFalso):
+    def _generate(self, *a, **kw):
+        raise ConnectionError("503 UNAVAILABLE")
+
+
+def test_si_el_modelo_falla_responde_el_primer_respaldo_que_funcione(mp):
+    ag = Agente(ModeloCaido(messages=iter([])), mp,
+                respaldos=[ModeloCaido(messages=iter([])),  # el 1er respaldo también cae
+                           ModeloFalso(messages=iter([responde("Respondo yo.")]))])
+    assert ag.run_turn("S-100", "t1", "hola").texto == "Respondo yo."
+
+
+def test_sin_respaldo_el_error_sube(mp):
+    import pytest
+
+    ag = Agente(ModeloCaido(messages=iter([])), mp)
+    with pytest.raises(ConnectionError):
+        ag.run_turn("S-100", "t1", "hola")

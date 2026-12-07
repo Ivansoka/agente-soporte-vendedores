@@ -128,7 +128,7 @@ def test_cancelar_no_confirmado_no_modifica(mp):
     grafo = armar(mp)
     _, config = llamar(grafo, "cancelar_orden", {"order_id": "1043", "motivo": "arrepentido"})
     res = grafo.invoke(Command(resume="n"), config)
-    assert json.loads(ultimo_tool_message(res).content)["resultado"] == "abortada"
+    assert json.loads(ultimo_tool_message(res).content)["resultado"] == "no_confirmada"
     assert mp.obtener_orden("S-100", "1043").estado == EstadoOrden.PAID
 
 

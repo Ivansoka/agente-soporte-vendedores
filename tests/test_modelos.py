@@ -50,3 +50,27 @@ def test_costo_por_modelo():
     assert costo_usd("gemini-3.5-flash-lite", tokens) == 2.8
     assert costo_usd("modelo-desconocido", tokens) is None
     assert costo_usd("gemini-3.5-flash-lite", {}) is None
+
+
+def test_por_defecto_usa_gemini(monkeypatch):
+    monkeypatch.setenv("GOOGLE_API_KEY", "fake")
+    _, proveedor = crear_modelo()
+    assert proveedor.nombre == "google"
+
+
+def test_gemini_tiene_respaldos_en_orden(monkeypatch):
+    from agente_soporte.modelos import crear_respaldos
+
+    monkeypatch.setenv("GOOGLE_API_KEY", "fake")
+    nombres = [m.model for m in crear_respaldos("gemini-3.5-flash-lite")]
+    assert [n.removeprefix("models/") for n in nombres] == ["gemini-3.1-flash-lite", "gemini-3.8-flash"]
+
+
+def test_respaldo_desactivable_y_sin_clave_se_saltea(monkeypatch):
+    from agente_soporte.modelos import crear_respaldos
+
+    monkeypatch.setenv("GOOGLE_API_KEY", "fake")
+    monkeypatch.setenv("MODEL_RESPALDO", "none")
+    assert crear_respaldos("gemini-3.5-flash-lite") == []
+    monkeypatch.setenv("MODEL_RESPALDO", "claude-haiku-5-5,gemini-3.8-flash")  # Claude sin clave
+    assert len(crear_respaldos("gemini-3.5-flash-lite")) == 1

@@ -115,8 +115,9 @@ def crear_tools(
             "motivo": motivo,
         })
         if str(respuesta).strip().lower() not in RESPUESTAS_SI:
-            return _json({"resultado": "abortada", "order_id": order_id,
-                          "detalle": "El vendedor no confirmó. La orden no se modificó."})
+            return _json({"resultado": "no_confirmada", "order_id": order_id,
+                          "detalle": "El vendedor respondió que no. La orden no se canceló "
+                                     "y sigue como estaba."})
 
         # 4: única escritura. tool_call_id como clave de idempotencia: si el
         # adaptador reintenta tras un timeout, no se cancela dos veces.

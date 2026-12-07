@@ -7,6 +7,7 @@ una capacidad distinta que importe, se declara acá y se pasa explícita.
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -14,8 +15,10 @@ from dataclasses import dataclass
 from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
 
+log = logging.getLogger(__name__)
+
 MAX_TOKENS = 16000  # el razonamiento interno del modelo consume de este tope
-MODELO_POR_DEFECTO = "claude-haiku-5-5"
+MODELO_POR_DEFECTO = "gemini-3.5-flash-lite"
 
 
 # USD por millón de tokens (entrada, salida), precios de lista al 7/12/2026.
@@ -53,7 +56,9 @@ def _anthropic(modelo: str) -> BaseChatModel:
 def _google(modelo: str) -> BaseChatModel:
     from langchain_google_genai import ChatGoogleGenerativeAI
 
-    return ChatGoogleGenerativeAI(model=modelo, max_tokens=MAX_TOKENS)
+    # Pocos reintentos y tope de tiempo: si Google está saturado, mejor pasar
+    # rápido al modelo de respaldo que esperar minutos (venía con 6 reintentos).
+    return ChatGoogleGenerativeAI(model=modelo, max_tokens=MAX_TOKENS, max_retries=2, timeout=60)
 
 
 @dataclass(frozen=True)
@@ -62,11 +67,14 @@ class Proveedor:
     prefijo: str
     variable_clave: str
     crear: Callable[[str], BaseChatModel]
+    respaldos: tuple[str, ...] = ()  # modelos a probar, en orden, si el principal falla
 
 
 PROVEEDORES = (
     Proveedor("anthropic", "claude-", "ANTHROPIC_API_KEY", _anthropic),
-    Proveedor("google", "gemini-", "GOOGLE_API_KEY", _google),
+    # Respaldo: otro modelo liviano, de otra generación (menos saturado).
+    Proveedor("google", "gemini-", "GOOGLE_API_KEY", _google,
+              respaldos=("gemini-3.1-flash-lite", "gemini-3.8-flash")),
 )
 
 
@@ -78,9 +86,13 @@ def resolver_proveedor(modelo: str) -> Proveedor:
     raise ErrorConfiguracion(f"MODEL='{modelo}' no corresponde a ningún proveedor ({conocidos}).")
 
 
+def modelo_configurado() -> str:
+    return os.getenv("MODEL", MODELO_POR_DEFECTO)
+
+
 def crear_modelo(modelo: str | None = None) -> tuple[BaseChatModel, Proveedor]:
     """Lee MODEL del entorno, valida que esté la clave del proveedor y crea el modelo."""
-    modelo = modelo or os.getenv("MODEL", MODELO_POR_DEFECTO)
+    modelo = modelo or modelo_configurado()
     proveedor = resolver_proveedor(modelo)
     if not os.getenv(proveedor.variable_clave):
         raise ErrorConfiguracion(
@@ -103,3 +115,23 @@ def crear_embeddings() -> Embeddings | None:
     return GoogleGenerativeAIEmbeddings(
         model=os.getenv("EMBEDDINGS_MODEL", EMBEDDINGS_POR_DEFECTO)
     )
+
+
+def crear_respaldos(principal: str | None = None) -> list[BaseChatModel]:
+    """Modelos de respaldo, en orden, si el principal falla (caído, saturado,
+    timeout). MODEL_RESPALDO="a,b" los elige; "none" los desactiva; si no,
+    los del proveedor. Un respaldo sin clave se saltea: no es crítico."""
+    principal = principal or modelo_configurado()
+    env = os.getenv("MODEL_RESPALDO")
+    if env is not None and env.strip().lower() == "none":
+        return []
+    nombres = [n.strip() for n in env.split(",")] if env else list(resolver_proveedor(principal).respaldos)
+    modelos = []
+    for nombre in nombres:
+        if not nombre or nombre == principal:
+            continue
+        try:
+            modelos.append(crear_modelo(nombre)[0])
+        except ErrorConfiguracion as e:
+            log.warning("Respaldo %s salteado: %s", nombre, e)
+    return modelos

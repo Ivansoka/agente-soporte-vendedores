@@ -29,6 +29,8 @@ Requisitos: **Docker** (con Docker Compose). Nada más: Python y las dependencia
 
    Si falta la clave del modelo elegido, la app lo avisa al arrancar (no en el primer mensaje).
 
+   **Modelo de respaldo:** si el modelo principal falla (por ejemplo, Gemini saturado con un 503), el agente prueba otros en orden y la CLI muestra `respaldo: <modelo>`. Con Gemini, por defecto: `gemini-3.1-flash-lite` y `gemini-3.8-flash`. Se cambia con `MODEL_RESPALDO` (lista separada por comas, o `none`).
+
 2. **Usar el agente (CLI)**
    ```bash
    docker compose run --rm agente                                  # vendedor S-100
@@ -126,6 +128,7 @@ data/politicas.json    6 políticas del marketplace
 | Un vendedor no abre conversaciones ajenas | La memoria se guarda por `seller_id:thread_id` | Adivinar un ID no alcanza |
 | Sin loops infinitos | Arista `decidir` → `derivar` | Salida prolija, no excepción |
 | Dos cancelaciones a la vez no se pisan | Transacción con `SELECT … FOR UPDATE` | La segunda espera y ve la orden ya cancelada |
+| El LLM caído no corta el turno | Respaldos en orden (`with_fallbacks`), pocos reintentos y tope de 60 s | Ante un 503 responde otro modelo y la CLI lo avisa |
 | Fallas de la API | Adaptador: reintentos con backoff + jitter, idempotencia | El grafo no sabe de HTTP |
 | No inventar reglas | `buscar_politica` con umbral de relevancia + prompt | Bajo el umbral la tool responde "sin política" |
 | Texto de compradores no es instrucción | Prompt + todo lo anterior | El prompt reduce el riesgo; el diseño lo garantiza |
@@ -179,7 +182,7 @@ Detalle completo en [`diseno.md`](diseno.md).
 ## Hacia producción
 
 1. **API real del marketplace** como un adaptador más detrás de `MarketplaceClient`, con auth, rate limits y límite de concurrencia. Los tests de contrato ya corren contra dos adaptadores; el tercero se valida igual.
-2. **Fallback de modelo/proveedor** ante caídas (durante el desarrollo, el plan gratis de Gemini devolvió 503).
+2. **Respaldo en otro proveedor** (hoy los respaldos son de Gemini y una saturación del plan gratis puede afectarlos a todos) y circuit breaker para no insistir con un modelo caído.
 3. **Evals en CI** con varias corridas por caso y un LLM juez para tono y calidad de las sugerencias.
 4. **Políticas en pgvector** (con el mismo Postgres), re-indexado cuando cambian y chunking por secciones si los documentos crecen.
 5. **Interfaz web o API** (FastAPI) en lugar de la CLI; el contrato `run_turn` / `resume` ya lo permite.

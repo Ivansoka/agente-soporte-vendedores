@@ -174,3 +174,8 @@ Determinística, en código. `recursion_limit` de LangGraph queda como red de se
    - Errores de conexión (`OperationalError`, `PoolTimeout`) = transitorios → mismos reintentos con backoff. Las fallas simuladas (`MARKETPLACE_PROB_*`) también aplican, para la demo.
    - La prioridad de preguntas la sigue decidiendo el dominio (`priorizar_preguntas`), no el SQL; con volumen se empujaría a la consulta (ya hay índice parcial por pendientes).
    - Los evals siguen con el simulado: cada caso necesita datos limpios y aislados.
+12. Modelo de respaldo ante caídas del LLM
+   - Decisión (7/12): `with_fallbacks` de LangChain sobre el modelo con tools, con una lista de respaldos en orden (Gemini: `gemini-3.1-flash-lite`, `gemini-3.8-flash`; configurable con `MODEL_RESPALDO`). Gemini con `max_retries=2` y `timeout=60` (venía con 6 reintentos: turnos de hasta 196 s). La CLI muestra `respaldo: <modelo>` y calcula el costo con su precio (`Respuesta.modelo`).
+   - Por qué: el plan gratis devolvió 503 varias veces; sin respaldo el turno terminaba en "Hubo un problema". El grafo no sabe de proveedores: recibe una lista de `BaseChatModel`. Un respaldo sin clave se saltea (no es crítico).
+   - Probado: principal inexistente → primer respaldo saturado (503) → respondió el segundo.
+   - Límite: todos los respaldos son del mismo proveedor; una saturación general los afecta juntos. En producción: respaldo en otro proveedor + circuit breaker. Los evals no usan respaldo: miden UN modelo.
