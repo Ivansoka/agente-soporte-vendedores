@@ -42,6 +42,7 @@ def test_error_de_tool_vuelve_al_llm_y_no_rompe(mp):
     assert r.texto == "No la encontré."
     tool_msg = [m for m in mensajes(ag) if isinstance(m, ToolMessage)][0]
     assert tool_msg.status == "error"
+    assert r.errores_tools == 1
 
 
 def test_el_seller_id_lo_pone_el_sistema(mp):
@@ -143,3 +144,8 @@ def test_cada_thread_tiene_su_historial(mp):
     ag.run_turn("S-100", "t2", "chau")
     assert len(mensajes(ag, thread="t1")) == 2
     assert len(mensajes(ag, thread="t2")) == 2
+
+
+def test_la_config_lleva_sesion_y_vendedor_para_langfuse(mp):
+    cfg = agente(mp)._config("S-100", "t9")
+    assert cfg["metadata"] == {"langfuse_session_id": "t9", "langfuse_user_id": "S-100"}

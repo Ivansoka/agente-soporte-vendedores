@@ -43,7 +43,7 @@ Supuesto base: marketplace tipo MELI. El `seller_id` lo inyecta el sistema desde
 flowchart TD
     START([START]) --> llm
 
-    llm["llm<br/>Claude + 4 tools<br/>(system prompt fuera del estado)"]
+    llm["llm<br/>LLM (Gemini/Claude) + tools<br/>(system prompt fuera del estado)"]
     tools["tools<br/>ToolNode: ejecuta tool_calls<br/>errores → ToolMessage status=error"]
     derivar["derivar<br/>mensaje fijo + ticket simulado<br/>tag 'derivado' en Langfuse"]
 
@@ -75,7 +75,7 @@ Agente.resume(seller_id, thread_id, "s" | "n")  -> Respuesta | ConfirmacionPendi
 - `seller_id` y `thread_id` los pone el sistema (CLI hoy, token mañana). El LLM no los ve ni los escribe.
 - La CLI distingue los dos resultados: si el grafo quedó en `interrupt`, muestra la pregunta y llama a `resume`.
 - Si hay una confirmación pendiente y llega un mensaje nuevo, `run_turn` repite la pregunta (no mezcla pedidos).
-- `crear_agente()` es el único lugar donde se eligen las piezas reales (Claude según `MODEL`, marketplace simulado con fallas del `.env`, `InMemorySaver`). Se corre una vez por proceso.
+- `crear_agente()` es el único lugar donde se eligen las piezas reales (modelo según `MODEL` vía `modelos.py`, marketplace simulado con fallas del `.env`, `InMemorySaver`). Se corre una vez por proceso.
 
 ### Estado
 
@@ -90,7 +90,7 @@ Solo `messages`. Las vueltas se **derivan** del estado (tool rounds desde el úl
 
 | Nodo | Responsabilidad | No hace |
 |---|---|---|
-| `llm` | Antepone el system prompt, llama a Claude con las tools, devuelve el `AIMessage` | No ejecuta tools, no decide el camino, no conoce `seller_id` |
+| `llm` | Antepone el system prompt, llama al modelo con las tools, devuelve el `AIMessage` | No ejecuta tools, no decide el camino, no conoce `seller_id` |
 | `tools` | Ejecuta los `tool_calls`; cada tool lee `seller_id` de la config; errores tipados → `ToolMessage` con `status="error"` para que el LLM los explique | No reintenta (eso es del adaptador) |
 | `derivar` | Respuesta fija + ticket simulado (`seller_id`, `thread_id`, motivo) + tag en la traza | No llama al LLM |
 
@@ -118,7 +118,7 @@ Determinística, en código. `recursion_limit` de LangGraph queda como red de se
 - **Al derivar se cierran los tool_calls pendientes:** cada `tool_use` necesita su `tool_result` en el historial; si no, la API rechaza el próximo pedido y la conversación queda rota. `derivar` agrega un `ToolMessage` de "no ejecutada" antes del aviso.
 - **Respuesta sin texto** (rechazo, corte por `max_tokens`, tool_call mal armado): el vendedor recibe un mensaje claro y el motivo queda en `sin_texto` para medirlo.
 - **`max_tokens` = 16.000:** en los modelos actuales el thinking está siempre activo y consume del tope; con un tope bajo la respuesta se corta.
-- **Tests vs evals:** el grafo se testea con un modelo falso (respuestas guionadas, determinístico, gratis); el comportamiento de Claude se mide con evals.
+- **Tests vs evals:** el grafo se testea con un modelo falso (respuestas guionadas, determinístico, gratis); el comportamiento del LLM real se mide con evals.
 
 - **Re-ejecución al retomar:** después de `interrupt`, LangGraph vuelve a correr el nodo `tools` desde el principio. Todo lo que está antes del `interrupt` tiene que ser idempotente (lecturas). La escritura va después.
 - **Lecturas en paralelo, escrituras de a una (DECIDIDO, ver decisión 7):** el modelo puede pedir varias tools juntas; `cancelar_orden` rechaza más de una cancelación en el mismo paso (nunca dos `interrupt` juntos). La garantía vive en la tool, no en una opción del proveedor.
@@ -151,3 +151,7 @@ Determinística, en código. `recursion_limit` de LangGraph queda como red de se
 7. Tools de a una vs en paralelo
    - Decisión (revisada el 7/12): lecturas en paralelo, escrituras de a una. `cancelar_orden` rechaza varias cancelaciones en el mismo paso.
    - Por qué: la versión anterior (todo de a una con `parallel_tool_calls=False`) dependía de una opción que Gemini no tiene. Con la guarda en la tool, la garantía vale con cualquier proveedor, las lecturas ahorran vueltas al LLM (menos latencia y costo) y el código queda más simple. Mismo principio que un read-write lock (`sync.RWMutex` en MELI) y que los hints `readOnlyHint`/`destructiveHint` de MCP. Costo: la traza en Langfuse ya no es siempre lineal.
+8. Proveedor del LLM y multi-proveedor
+   - Decisión (7/12): Gemini 3.5 Flash Lite (Google AI Studio, plan gratis) como modelo del agente. Claude (Anthropic) queda soportado por configuración. Fábrica única en `modelos.py`: registro de proveedores, el modelo se elige con `MODEL` y la clave se valida al arrancar.
+   - Por qué: la elección original era Claude, pero el banco rechazó el pago de los créditos. El grafo recibe cualquier `BaseChatModel`, así que el cambio fue de configuración, sin tocar grafo, tools ni tests. Se eligió un modelo liviano porque la tarea es acotada (3 tools, reglas claras) y las reglas críticas no dependen del modelo; Gemini 4 Hydrogen y 3.8 Flash devolvieron 503 (demanda alta en el plan gratis). Costo: un modelo liviano sigue peor algunas reglas del prompt (se mide con evals; el siguiente paso sería subir de gama cambiando `MODEL`).
+   - Aprendido en la primera prueba real: resistió la injection (Q-503) y no filtró la orden ajena, pero inventaba datos del producto en las respuestas sugeridas. Fix: regla en el prompt con marcadores `[completar: ...]` + caso de eval.

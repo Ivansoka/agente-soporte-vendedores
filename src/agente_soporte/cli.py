@@ -14,6 +14,7 @@ import os
 import time
 import uuid
 from collections.abc import Callable
+from typing import Protocol
 
 from dotenv import load_dotenv
 from rich.console import Console
@@ -27,6 +28,12 @@ from agente_soporte.grafo import Agente, ConfirmacionPendiente, Respuesta, Resul
 log = logging.getLogger("agente_soporte.cli")
 
 # USD por millón de tokens (entrada, salida). Para la línea de costo por turno.
+class Observador(Protocol):
+    """Lo que la CLI necesita de la observabilidad (Langfuse u otra)."""
+
+    def registrar(self, resultado: Respuesta, confirmacion: str | None) -> None: ...
+
+
 PRECIOS = {
     "claude-haiku-5-5": (0.10, 0.50),
     "claude-sonnet-5-5": (2.00, 10.00),
@@ -54,6 +61,7 @@ class CLI:
         consola: Console,
         leer: Callable[[str], str],
         modelo: str = "",
+        observador: Observador | None = None,
     ):
         self.agente = agente
         self.seller_id = seller_id
@@ -61,6 +69,7 @@ class CLI:
         self.c = consola
         self.leer = leer
         self.modelo = modelo
+        self.observador = observador
 
     def correr(self) -> None:
         self._encabezado()
@@ -85,12 +94,13 @@ class CLI:
     def _turno(self, mensaje: str) -> None:
         inicio = time.perf_counter()
         mostradas = 0
+        confirmacion = None
         try:
             resultado: Resultado = self.agente.run_turn(self.seller_id, self.thread_id, mensaje)
             while isinstance(resultado, ConfirmacionPendiente):
                 mostradas = self._mostrar_tools(resultado.tools, mostradas)
-                respuesta = self._pedir_confirmacion(resultado.datos)
-                resultado = self.agente.resume(self.seller_id, self.thread_id, respuesta)
+                confirmacion = self._pedir_confirmacion(resultado.datos)
+                resultado = self.agente.resume(self.seller_id, self.thread_id, confirmacion)
         except KeyboardInterrupt:
             # Cortado a mitad de turno: el historial puede haber quedado con una
             # tool pedida y sin resultado. Se arranca una conversación limpia.
@@ -105,6 +115,8 @@ class CLI:
                 border_style="red", title="error",
             ))
             return
+        if self.observador:
+            self.observador.registrar(resultado, confirmacion)
         self._mostrar_tools(resultado.tools, mostradas)
         self._mostrar_respuesta(resultado, time.perf_counter() - inicio)
 
@@ -166,14 +178,11 @@ def main() -> None:
     from agente_soporte.grafo import crear_agente
     from agente_soporte.modelos import MODELO_POR_DEFECTO, ErrorConfiguracion
 
-    callbacks = []
-    if os.getenv("LANGFUSE_PUBLIC_KEY"):
-        from langfuse.langchain import CallbackHandler
+    from agente_soporte.observabilidad import Observabilidad
 
-        callbacks.append(CallbackHandler())
-
+    obs = Observabilidad.desde_env()  # None si no hay claves de Langfuse
     try:
-        agente = crear_agente(callbacks=callbacks)
+        agente = crear_agente(callbacks=obs.callbacks if obs else [])
     except ErrorConfiguracion as e:
         consola.print(Panel(str(e), title="configuración", border_style="red"))
         raise SystemExit(1) from e
@@ -184,14 +193,13 @@ def main() -> None:
         consola=consola,
         leer=lambda prompt: consola.input(prompt),
         modelo=os.getenv("MODEL", MODELO_POR_DEFECTO),
+        observador=obs,
     )
     try:
         cli.correr()
     finally:
-        if callbacks:
-            from langfuse import get_client
-
-            get_client().flush()  # mandar las trazas pendientes antes de salir
+        if obs:
+            obs.cerrar()  # mandar las trazas pendientes antes de salir
 
 
 if __name__ == "__main__":

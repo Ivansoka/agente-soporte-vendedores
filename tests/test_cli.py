@@ -67,3 +67,22 @@ def test_costo_por_modelo():
     tokens = {"input_tokens": 1_000_000, "output_tokens": 1_000_000}
     assert costo_usd("claude-opus-5-5", tokens) == 24.0
     assert costo_usd("modelo-desconocido", tokens) is None
+
+
+def test_la_cli_registra_cada_turno_en_el_observador():
+    class Observador:
+        def __init__(self):
+            self.registros = []
+
+        def registrar(self, resultado, confirmacion):
+            self.registros.append((resultado.texto, confirmacion))
+
+    obs = Observador()
+    mp = MarketplaceSimulado(dormir=lambda s: None)
+    guion = [pide("cancelar_orden", order_id="1043", motivo="x"), responde("Cancelada."),
+             responde("Hola.")]
+    agente = Agente(ModeloFalso(messages=iter(guion)), mp)
+    entradas = iter(["cancelá la 1043", "s", "hola", "/salir"])
+    CLI(agente, "S-100", Console(file=StringIO(), color_system=None),
+        leer=lambda _: next(entradas), observador=obs).correr()
+    assert obs.registros == [("Cancelada.", "s"), ("Hola.", None)]
