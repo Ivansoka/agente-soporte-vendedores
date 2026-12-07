@@ -33,7 +33,7 @@ flowchart TD
     escalate --> END
 ```
 
-El modelo decide qué tool usar (`listar_ordenes`, `consultar_orden`, `preguntas_pendientes`, `cancelar_orden`, `metricas_ventas`, `buscar_politica`); las **reglas viven en el código**, no en el prompt. Arquitectura hexagonal liviana: dominio puro, puertos y adaptadores (marketplace simulado y Postgres, RAG), CLI y API (async) como entradas. Detalle y tabla de garantías: [docs/arquitectura.md](docs/arquitectura.md).
+El modelo decide qué tool usar (`listar_ordenes`, `consultar_orden`, `preguntas_pendientes`, `cancelar_orden`, `metricas_ventas`, `buscar_politica`); las **reglas viven en el código**, no en el prompt. Arquitectura hexagonal liviana: dominio puro, puertos y adaptadores (marketplace simulado y Postgres, RAG), CLI y API (async, con las tools en vivo por SSE) como entradas. Detalle y tabla de garantías: [docs/arquitectura.md](docs/arquitectura.md).
 
 ## Decisiones principales
 

@@ -55,11 +55,14 @@ curl -X POST -H "$H" -H "Content-Type: application/json" \
 |---|---|
 | `POST /conversations` | Crea una conversación |
 | `POST /conversations/{id}/messages` | Manda un mensaje (`{"text": ...}`): `type` = `reply` o `confirmation` |
+| `POST /conversations/{id}/messages/stream` | Lo mismo como Server-Sent Events: `tool` cuando el agente decide usar una tool y al final `result` (la misma respuesta) o `error`. Lo usa el chat web |
 | `POST /conversations/{id}/confirmation` | Confirma (`{"confirm": true}`) o rechaza la cancelación pendiente (409 si no hay ninguna) |
 | `GET /` | Chat web (sin auth: la página pide la API key) |
 | `GET /health` | Sin auth. Verifica Postgres: 200 `{"ok": true, "postgres": "ok"}` o 503 `{"ok": false, "postgres": "down"}` si la base está caída |
 
-**Chat web** (`http://localhost:8000`): una página HTML + JS servida por la misma API, sin dependencias ni CDNs. Se ingresa con la API key (queda solo en la pestaña), muestra las tools usadas y la confirmación como tarjeta con **Confirmar / Rechazar**. El texto del modelo se escapa antes de darle formato: una pregunta de comprador con HTML se muestra como texto, nunca se ejecuta (además, CSP: solo habla con la API).
+**Chat web** (`http://localhost:8000`): una página HTML + JS servida por la misma API, sin dependencias ni CDNs. Se ingresa con la API key (queda solo en la pestaña), muestra en vivo qué está haciendo el agente ("🔧 consultando la orden 1043…"), las tools usadas y la confirmación como tarjeta con **Confirmar / Rechazar**. El texto del modelo se escapa antes de darle formato: una pregunta de comprador con HTML se muestra como texto, nunca se ejecuta (además, CSP: solo habla con la API).
+
+Para ver el stream por consola: `curl -N -X POST -H "$H" -H "Content-Type: application/json" localhost:8000/conversations/<thread_id>/messages/stream -d '{"text": "¿Cómo me fue este mes?"}'`.
 
 La confirmación es un endpoint aparte: un mensaje de texto ("sí") nunca confirma una cancelación. Errores: 401 sin clave válida, 409 si la conversación ya está procesando otro mensaje, 422 datos inválidos, 429 si el vendedor superó el límite de pedidos (`Retry-After`), 503 si el modelo o un servicio no responde.
 

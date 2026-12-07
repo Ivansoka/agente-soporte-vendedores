@@ -115,8 +115,21 @@ function append(cls, html) {
 const systemMsg = (text, error = false) => append("system" + (error ? " error" : ""), escapeHtml(text));
 const chips = (tools) => tools.length ? '<div class="tools">' + tools.map((t) => "<span>🔧 " + escapeHtml(t) + "</span>").join("") + "</div>" : "";
 
+// What the seller reads while a tool runs. textContent, never HTML: the
+// arguments come from the model.
+const TOOL_LABELS = {
+  consultar_orden: (a) => "consultando la orden " + (a.order_id ?? ""),
+  listar_ordenes: () => "buscando tus órdenes",
+  preguntas_pendientes: () => "leyendo tus preguntas sin responder",
+  cancelar_orden: (a) => "preparando la cancelación de la orden " + (a.order_id ?? ""),
+  metricas_ventas: () => "calculando tus métricas",
+  buscar_politica: () => "buscando en las políticas del marketplace",
+};
+const status = (text) => { $("thinking").textContent = text; };
+
 function setBusy(newBusy) {
   busy = newBusy;
+  if (!busy) status("pensando…");
   $("thinking").classList.toggle("on", busy);
   $("send").disabled = $("message").disabled = busy || pending;
   // Switching conversations mid-request would make the reply (or the
@@ -139,6 +152,50 @@ async function api(path, body) {
     throw Object.assign(new Error(msg), { show: true });
   }
   return data;
+}
+
+// Same turn as api("/messages"), via Server-Sent Events: `tool` events
+// while the agent works, then `result` (or `error`). EventSource can't send
+// POST or the Authorization header, so the stream is read with fetch.
+async function streamTurn(text) {
+  const r = await fetch("/conversations/" + threadId + "/messages/stream", {
+    method: "POST",
+    headers: { "Authorization": "Bearer " + apiKey, "Content-Type": "application/json" },
+    body: JSON.stringify({ text }),
+  });
+  if (!r.ok) {  // 401 / 409 / 422 / 429: before the stream, plain HTTP errors
+    const data = await r.json().catch(() => ({}));
+    if (r.status === 401) { logout("Tu API key no es válida."); throw new Error("401"); }
+    let msg = typeof data.detail === "string" ? data.detail : "Error " + r.status;
+    if (r.status === 429) msg += " (podés reintentar en " + (r.headers.get("Retry-After") || "unos") + " s)";
+    if (r.status === 422) msg = "El mensaje no es válido.";
+    throw Object.assign(new Error(msg), { show: true });
+  }
+  const reader = r.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "", result = null;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let end;
+    while ((end = buffer.indexOf("\n\n")) >= 0) {
+      const block = buffer.slice(0, end);
+      buffer = buffer.slice(end + 2);
+      const event = (block.match(/^event: (.*)$/m) || [])[1];
+      const data = JSON.parse((block.match(/^data: (.*)$/m) || [, "null"])[1]);
+      if (event === "tool") {
+        const label = TOOL_LABELS[data.name];
+        status("🔧 " + (label ? label(data.args || {}) : "usando " + data.name) + "…");
+      } else if (event === "result") {
+        result = data;
+      } else if (event === "error") {
+        throw Object.assign(new Error(data.detail), { show: true });
+      }
+    }
+  }
+  if (!result) throw Object.assign(new Error("Se cortó la conexión. Probá de nuevo."), { show: true });
+  return result;
 }
 
 function show(out) {
@@ -181,7 +238,7 @@ async function send(ev) {
   append("seller", escapeHtml(text));
   $("message").value = "";
   setBusy(true);
-  try { show(await api("/conversations/" + threadId + "/messages", { text })); }
+  try { show(await streamTurn(text)); }
   catch (e) { if (e.show) systemMsg(e.message, true); }
   finally { setBusy(false); $("message").focus(); }
 }

@@ -23,6 +23,7 @@ to the agent contract (run_turn / resume / pending_confirmation).
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import math
 import os
@@ -38,11 +39,12 @@ from pathlib import Path as FilePath
 from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Path
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
 
-from support_agent.graph import Agent, PendingConfirmation, Reply, TurnResult
+from support_agent.graph import Agent, PendingConfirmation, Reply, ToolStarted, TurnResult
 from support_agent.models import ConfigError
 
 log = logging.getLogger(__name__)
@@ -233,6 +235,61 @@ def create_app(
         if observer is not None and isinstance(r, Reply):
             observer.record(r, confirmation, handler=handler)
         return _to_output(r)
+
+    def sse(event: str, data: Any) -> str:
+        return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+    @app.post("/conversations/{thread_id}/messages/stream")
+    async def message_stream(body: MessageIn, thread_id: str = ThreadId,
+                             seller: str = Depends(current_seller)) -> StreamingResponse:
+        """Same turn as /messages, as Server-Sent Events: `tool` when the model
+        decides to use a tool, then `result` (the same TurnOut) or `error`.
+        409 and 429 are checked BEFORE opening the stream (real HTTP codes);
+        the conversation stays taken until the stream ends."""
+        taken = in_progress.take(f"{seller}:{thread_id}")
+        try:
+            taken.__enter__()
+        except ConversationBusy:
+            raise HTTPException(409, "Esta conversación ya está procesando otro mensaje. "
+                                     "Esperá la respuesta.") from None
+        wait = limiter.register(seller)
+        if wait is not None:
+            taken.__exit__(None, None, None)
+            raise HTTPException(429, "Demasiados pedidos. Probá de nuevo en un momento.",
+                                headers={"Retry-After": str(math.ceil(wait))})
+        handler = observer.new_handler() if hasattr(observer, "new_handler") else None
+        released = False
+
+        def release() -> None:
+            nonlocal released
+            if not released:
+                released = True
+                taken.__exit__(None, None, None)
+
+        async def events():
+            try:
+                async for ev in agent.astream_turn(
+                    seller, thread_id, body.text,
+                    callbacks=[handler] if handler is not None else None,
+                ):
+                    if isinstance(ev, ToolStarted):
+                        yield sse("tool", {"name": ev.name, "args": ev.args})
+                        continue
+                    if observer is not None and isinstance(ev, Reply):
+                        observer.record(ev, None, handler=handler)
+                    yield sse("result", _to_output(ev).model_dump())
+            except Exception as e:  # noqa: BLE001 — the 200 already went out: it's an event
+                log.warning("Error en el turno (stream): %s: %s", type(e).__name__, str(e)[:200])
+                yield sse("error", {"detail": "No pude procesar el mensaje ahora (modelo o "
+                                              "servicio no disponible). Probá de nuevo en un momento."})
+            finally:
+                release()  # also on client disconnect (the generator is cancelled)
+
+        # The background task also releases it if the stream never started
+        # (client gone before the first event): the conversation never stays taken.
+        return StreamingResponse(events(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+                                 background=BackgroundTask(release))
 
     @app.get("/", include_in_schema=False)
     def front() -> FileResponse:

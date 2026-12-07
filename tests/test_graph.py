@@ -8,7 +8,7 @@ import pytest
 from langchain_core.messages import AIMessage, ToolMessage
 
 from support_agent.domain import OrderStatus
-from support_agent.graph import Agent, PendingConfirmation, Reply
+from support_agent.graph import Agent, PendingConfirmation, Reply, ToolStarted
 from support_agent.marketplace import SimulatedMarketplace
 from tests.fakes import FakeModel, calls, replies
 
@@ -253,3 +253,34 @@ def test_sync_and_async_share_the_conversation(mp):
     ag.run_turn("S-100", "t1", "hola")
     r = asyncio.run(ag.arun_turn("S-100", "t1", "¿seguís?"))
     assert r.text == "Sigo acá." and len(messages(ag)) == 4
+
+
+
+# ---------- Streaming: tool events, then the same result ----------
+
+async def _collect(gen):
+    return [ev async for ev in gen]
+
+
+def test_stream_announces_the_tool_before_the_reply(mp):
+    ag = agent(mp, calls("consultar_orden", order_id="1043"), replies("Está pagada."))
+    events = asyncio.run(_collect(ag.astream_turn("S-100", "t1", "¿la 1043?")))
+    assert events[0] == ToolStarted("consultar_orden", {"order_id": "1043"})
+    assert isinstance(events[-1], Reply) and events[-1].text == "Está pagada."
+    assert [t["name"] for t in events[-1].tools] == ["consultar_orden"]
+
+
+def test_stream_ends_in_the_confirmation_and_resume_continues(mp):
+    ag = agent(mp, calls("cancelar_orden", order_id="1043", motivo="x"), replies("Cancelada."))
+    events = asyncio.run(_collect(ag.astream_turn("S-100", "t1", "cancelá la 1043")))
+    assert [type(e) for e in events] == [ToolStarted, PendingConfirmation]
+    assert events[-1].data["order"]["order_id"] == "1043"
+    assert asyncio.run(ag.aresume("S-100", "t1", "s")).text == "Cancelada."
+    assert mp.get_order("S-100", "1043").status == OrderStatus.CANCELLED
+
+
+def test_stream_with_a_pending_confirmation_repeats_it(mp):
+    ag = agent(mp, calls("cancelar_orden", order_id="1043", motivo="x"))
+    ag.run_turn("S-100", "t1", "cancelá la 1043")
+    events = asyncio.run(_collect(ag.astream_turn("S-100", "t1", "otra cosa")))
+    assert len(events) == 1 and isinstance(events[0], PendingConfirmation)

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal, TypedDict
 
@@ -119,6 +120,13 @@ class PendingConfirmation:
 
 
 TurnResult = Reply | PendingConfirmation
+
+
+@dataclass
+class ToolStarted:
+    """Streaming event: the model decided to use a tool (it hasn't run yet)."""
+    name: str
+    args: dict
 
 
 # ---------- Helpers over the state (everything is derived from messages) ----------
@@ -298,6 +306,30 @@ class Agent:
         config = self._config(seller_id, thread_id, callbacks)
         pending, graph_input = self._prepare(await self.graph.aget_state(config), message)
         return pending or await self._aexecute(graph_input, config)
+
+    async def astream_turn(
+        self, seller_id: str, thread_id: str, message: str, callbacks: list | None = None
+    ) -> AsyncIterator[ToolStarted | TurnResult]:
+        """Like arun_turn, but first yields a ToolStarted for each tool the model
+        decides to use (as soon as it decides, before it runs) and, last, the
+        same TurnResult. The web chat shows "🔧 consultando la orden…" with it."""
+        config = self._config(seller_id, thread_id, callbacks)
+        pending, graph_input = self._prepare(await self.graph.aget_state(config), message)
+        if pending:
+            yield pending
+            return
+        try:
+            async for update in self.graph.astream(graph_input, config, stream_mode="updates"):
+                for msg in (update.get("llm") or {}).get("messages", []):
+                    for tc in getattr(msg, "tool_calls", None) or []:
+                        yield ToolStarted(tc["name"], tc["args"])
+        except GraphRecursionError:
+            yield Reply(ESCALATION_MESSAGE.format(ticket=_ticket(config)), escalated=True)
+            return
+        # The final state has everything _result needs (messages + interrupt).
+        state = await self.graph.aget_state(config)
+        yield _result({"messages": state.values.get("messages", []),
+                       "__interrupt__": state.interrupts})
 
     def resume(
         self, seller_id: str, thread_id: str, answer: str, callbacks: list | None = None

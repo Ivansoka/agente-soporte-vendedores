@@ -1,6 +1,7 @@
 """HTTP API end to end with the fake model."""
 
 import asyncio
+import json
 import threading
 import time
 
@@ -223,7 +224,7 @@ def test_the_front_is_served_without_auth_and_with_csp():
     assert "connect-src 'self'" in r.headers["content-security-policy"]
     assert "https://" not in r.text  # nothing external: no CDNs, no fonts
     # The front uses the current API contract.
-    for path in ('"/conversations"', '"/conversations/"', '"/messages"', '"/confirmation"'):
+    for path in ('"/conversations"', '"/conversations/"', '"/messages/stream"', '"/confirmation"'):
         assert path in r.text
     assert "out.type" in r.text and "{ confirm }" in r.text and "{ text }" in r.text
 
@@ -295,3 +296,67 @@ def test_async_one_process_serves_many_turns_at_once():
     assert [r.status_code for r in responses] == [200] * 20
     assert agent.max_inside == 20  # all 20 were waiting at the same time
     assert elapsed < 2  # one after the other it would be 10 s
+
+
+
+# ---------- Streaming (SSE) ----------
+
+def events_of(response) -> list[tuple[str, dict]]:
+    out = []
+    for block in response.text.strip().split("\n\n"):
+        lines = dict(line.split(": ", 1) for line in block.splitlines())
+        out.append((lines["event"], json.loads(lines["data"])))
+    return out
+
+
+def test_stream_sends_the_tool_and_then_the_result():
+    c, _, obs = client([calls("consultar_orden", order_id="1043"), replies("Está pagada.")])
+    r = c.post("/conversations/t1/messages/stream", json={"text": "¿la 1043?"}, headers=S100)
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/event-stream")
+    events = events_of(r)
+    assert events[0] == ("tool", {"name": "consultar_orden", "args": {"order_id": "1043"}})
+    assert events[-1][0] == "result" and events[-1][1]["text"] == "Está pagada."
+    assert obs.records == [("Está pagada.", None)]  # recorded like /messages
+    # The conversation was released when the stream ended.
+    c2 = c.post("/conversations/t1/messages", json={"text": "x"}, headers=S100)
+    assert c2.status_code != 409
+
+
+def test_stream_ends_in_the_confirmation():
+    c, mp, _ = client([calls("cancelar_orden", order_id="1043", motivo="x"), replies("Cancelada.")])
+    events = events_of(c.post("/conversations/t1/messages/stream", json={"text": "cancelá"}, headers=S100))
+    assert events[-1][0] == "result" and events[-1][1]["type"] == "confirmation"
+    r = c.post("/conversations/t1/confirmation", json={"confirm": True}, headers=S100)
+    assert r.json()["text"] == "Cancelada." and mp.get_order("S-100", "1043").status == OrderStatus.CANCELLED
+
+
+def test_stream_error_is_an_event_and_releases_the_conversation():
+    c, _, _ = client([])  # the script runs out: the fake model fails
+    events = events_of(c.post("/conversations/t1/messages/stream", json={"text": "hola"}, headers=S100))
+    assert events == [("error", {"detail": events[0][1]["detail"]})] and "Probá de nuevo" in events[0][1]["detail"]
+    assert c.post("/conversations/t1/messages/stream", json={"text": "x"}, headers=S100).status_code == 200
+
+
+def test_stream_busy_conversation_is_a_real_409():
+    agent = SlowAgent()
+    c = TestClient(create_app(agent, {hash_key("key-100"): "S-100"}))
+    thread = threading.Thread(target=lambda: c.post(
+        "/conversations/t1/messages", json={"text": "1"}, headers=S100))
+    thread.start()
+    assert agent.inside.wait(5)
+    r = c.post("/conversations/t1/messages/stream", json={"text": "2"}, headers=S100)
+    assert r.status_code == 409  # before opening the stream: a real HTTP code
+    agent.release.set()
+    thread.join(5)
+
+
+def test_stream_requires_the_key_and_counts_for_the_rate_limit():
+    c, _, _ = client([replies("a"), replies("b"), replies("c")])
+    assert c.post("/conversations/t/messages/stream", json={"text": "x"}).status_code == 401
+    app_limited = create_app(Agent(FakeModel(messages=iter([replies("a")])),
+                                   SimulatedMarketplace(sleep=lambda s: None)),
+                             {hash_key("key-100"): "S-100"}, rate_limit_per_minute=1)
+    lc = TestClient(app_limited)
+    assert lc.post("/conversations/t/messages/stream", json={"text": "x"}, headers=S100).status_code == 200
+    r = lc.post("/conversations/u/messages/stream", json={"text": "x"}, headers=S100)
+    assert r.status_code == 429 and "Retry-After" in r.headers
