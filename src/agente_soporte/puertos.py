@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from agente_soporte.dominio import Orden, Pregunta
+from agente_soporte.dominio import Orden, PoliticaEncontrada, Pregunta
 
 
 class MarketplaceClient(Protocol):
@@ -29,3 +29,13 @@ class MarketplaceClient(Protocol):
         ...
 
     def preguntas_pendientes(self, seller_id: str, limit: int = 5) -> list[Pregunta]: ...
+
+
+class PolicyRetriever(Protocol):
+    """Búsqueda de políticas del marketplace. Devuelve solo las RELEVANTES
+    (sobre el umbral del adaptador), de la más a la menos relevante; lista
+    vacía = no hay política que responda la consulta.
+
+    Error que puede lanzar: PoliticasNoDisponibles."""
+
+    def buscar(self, consulta: str, k: int = 2) -> list[PoliticaEncontrada]: ...

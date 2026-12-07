@@ -69,15 +69,18 @@ def _correr(caso: Caso, crear_agente, max_confirmaciones: int, obs) -> Resultado
 
 def main() -> None:
     load_dotenv()
-    from agente_soporte.modelos import crear_modelo
+    from agente_soporte.modelos import crear_embeddings, crear_modelo
     from agente_soporte.observabilidad import Observabilidad
+    from agente_soporte.politicas import BuscadorPoliticas
 
     modelo, _ = crear_modelo()
+    embeddings = crear_embeddings()
+    politicas = BuscadorPoliticas(embeddings) if embeddings else None  # índice compartido
     obs = Observabilidad.desde_env()
     callbacks = obs.callbacks if obs else []
 
     def crear_agente(mp, tags):
-        return Agente(modelo, mp, callbacks=callbacks, tags=tags)
+        return Agente(modelo, mp, callbacks=callbacks, tags=tags, politicas=politicas)
 
     filtro = set(sys.argv[1:])
     casos = [c for c in CASOS if not filtro or c.nombre in filtro]

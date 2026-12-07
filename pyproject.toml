@@ -12,6 +12,8 @@ dependencies = [
     "python-dotenv",
     "pydantic>=2",
     "langchain-google-genai>=4.4.3",
+    "langgraph-checkpoint-postgres>=3.2.1",
+    "psycopg[binary,pool]>=3.3.9",
 ]
 
 [dependency-groups]

@@ -117,3 +117,27 @@ def validar_cancelacion(orden: Orden) -> None:
 def priorizar_preguntas(preguntas: list[Pregunta]) -> list[Pregunta]:
     """Pendientes, las más viejas primero: es lo que más penaliza la reputación."""
     return sorted((p for p in preguntas if not p.respondida), key=lambda p: p.creada)
+
+
+# ---------- Políticas del marketplace (RAG) ----------
+
+class PoliticasNoDisponibles(ErrorDominio):
+    def __init__(self) -> None:
+        super().__init__("La búsqueda de políticas no está disponible en este momento.")
+
+
+@dataclass(frozen=True)
+class Politica:
+    id: str
+    titulo: str
+    texto: str
+
+
+@dataclass(frozen=True)
+class PoliticaEncontrada:
+    politica: Politica
+    relevancia: float  # similitud con la consulta (0 a 1)
+
+    def resumen(self) -> dict:
+        return {"titulo": self.politica.titulo, "texto": self.politica.texto,
+                "relevancia": self.relevancia}

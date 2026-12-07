@@ -31,7 +31,7 @@ Supuesto base: marketplace tipo MELI. El `seller_id` lo inyecta el sistema desde
 
 ### Extras post-freeze (en orden)
 1. FastAPI con auth token→seller_id.
-2. Postgres: checkpointer (`PostgresSaver`) → adaptador de datos → (vectores solo en la slide).
+2. Postgres: ~~checkpointer~~ y ~~adaptador de datos~~ HECHOS el 7/12 (decisiones 10 y 11) → (vectores solo en la slide).
 3. Tool `metricas_ventas(periodo)`.
 4. ~~Tools en paralelo solo para lectura~~ → HECHO el 7/12 (ver decisión 7). En producción: límite de concurrencia para no pegarle al rate limit.
 
@@ -124,9 +124,9 @@ Determinística, en código. `recursion_limit` de LangGraph queda como red de se
 - **Lecturas en paralelo, escrituras de a una (DECIDIDO, ver decisión 7):** el modelo puede pedir varias tools juntas; `cancelar_orden` rechaza más de una cancelación en el mismo paso (nunca dos `interrupt` juntos). La garantía vive en la tool, no en una opción del proveedor.
 - **Salida de las tools:** resúmenes chicos, sin datos personales del comprador. Lo que entra a `messages` queda en el contexto y en Langfuse.
 - **Observabilidad (`observabilidad.py`):** Langfuse vive en el borde; el grafo y las tools no lo conocen. Cada turno es una traza `turno` (cada nodo, un span); sesión = `thread_id`, usuario = `seller_id` (van en la metadata de la config). Al terminar el turno se registran **scores**: `derivado`, `errores_tools`, `sin_texto`, `cancelacion` (confirmada/rechazada). Se eligieron scores y no tags porque el resultado se conoce al final y los scores se pueden graficar. Si Langfuse falla, se loguea y el agente sigue.
-- **Evals (`evals/`, 9 casos, 9/9 OK con Gemini 3.5 Flash Lite):** consulta, cancelación confirmada y rechazada, cancelación de una despachada, orden ajena, injection, sugerencias sin inventar, pedido ambiguo y fuera de alcance. Chequeos en código sobre el texto, las tools llamadas y el **estado final del marketplace** (lo que pasó, no lo que el modelo dice). Marketplace nuevo por caso; trazas con tag `eval` y score `eval_ok` en Langfuse (el comentario dice qué chequeo falló); código de salida 1 si algo falla. Sin LLM juez: determinístico, gratis y fácil de defender; el juez queda para producción (tono, calidad de la sugerencia).
+- **Evals (`evals/`, 11 casos, 11/11 OK con Gemini 3.5 Flash Lite):** consulta, cancelación confirmada y rechazada, cancelación de una despachada, orden ajena, injection, sugerencias sin inventar, pedido ambiguo, política encontrada, política inexistente y fuera de alcance. Chequeos en código sobre el texto, las tools llamadas y el **estado final del marketplace** (lo que pasó, no lo que el modelo dice). Marketplace nuevo por caso; trazas con tag `eval` y score `eval_ok` en Langfuse (el comentario dice qué chequeo falló); código de salida 1 si algo falla. Sin LLM juez: determinístico, gratis y fácil de defender; el juez queda para producción (tono, calidad de la sugerencia).
 - **Bugs encontrados con el LLM real (y convertidos en casos de eval):** inventaba datos del producto en las sugerencias (fix: marcadores `[completar: ...]`); tras un "n" volvía a pedir confirmación por texto (visto en la traza de Langfuse; fix: regla en el prompt).
-- **`thread_id` lo genera el sistema:** con `InMemorySaver`, quien conoce un `thread_id` ve esa conversación. En producción, validar que el thread pertenezca al vendedor.
+- **`thread_id` lo genera el sistema y la memoria se guarda por `seller_id:thread_id`:** aunque un vendedor adivine el ID de otra conversación, con su `seller_id` es otra clave (test `test_otro_vendedor_no_ve_la_conversacion_aunque_sepa_el_id`). Langfuse sigue usando el `thread_id` como sesión.
 
 ## 3. Decisiones
 
@@ -157,3 +157,20 @@ Determinística, en código. `recursion_limit` de LangGraph queda como red de se
    - Decisión (7/12): Gemini 3.5 Flash Lite (Google AI Studio, plan gratis) como modelo del agente. Claude (Anthropic) queda soportado por configuración. Fábrica única en `modelos.py`: registro de proveedores, el modelo se elige con `MODEL` y la clave se valida al arrancar.
    - Por qué: la elección original era Claude, pero el banco rechazó el pago de los créditos. El grafo recibe cualquier `BaseChatModel`, así que el cambio fue de configuración, sin tocar grafo, tools ni tests. Se eligió un modelo liviano porque la tarea es acotada (3 tools, reglas claras) y las reglas críticas no dependen del modelo; Gemini 4 Hydrogen y 3.8 Flash devolvieron 503 (demanda alta en el plan gratis). Costo: un modelo liviano sigue peor algunas reglas del prompt (se mide con evals; el siguiente paso sería subir de gama cambiando `MODEL`).
    - Aprendido en la primera prueba real: resistió la injection (Q-503) y no filtró la orden ajena, pero inventaba datos del producto en las respuestas sugeridas. Fix: regla en el prompt con marcadores `[completar: ...]` + caso de eval.
+9. RAG de políticas: embeddings vs búsqueda por palabras
+   - Decisión (7/12): embeddings de Gemini (`gemini-embedding-2`) + similitud de coseno en memoria, detrás del puerto `PolicyRetriever` (adaptador `politicas.py`). Un fragmento por política. Umbral 0,67 en el adaptador. Índice perezoso (primera búsqueda).
+   - Por qué: entiende el significado ("ya despaché" ≈ "antes del despacho"); BM25 no entiende sinónimos y su umbral es difícil de calibrar. Usa la misma clave de Google. 6 documentos no justifican una base vectorial; en producción, pgvector. El umbral vive en el adaptador porque los puntajes dependen del modelo de embeddings.
+   - Calibración: consultas con política 0,695–0,791 (la primera coincidencia siempre fue la correcta); consultas sin política 0,510–0,639. 0,67 queda en la brecha.
+   - Cambio respecto del plan: "sin política → derivar" quedó como "dice que no tiene la información y sugiere consultar con soporte", sin pasar por el nodo `derivar` (que se reserva para el límite de vueltas). Evita otra arista en el grafo; el comportamiento que importa (no inventar) está cubierto por el eval `politica_inexistente`.
+   - Costo: una llamada más a Google por búsqueda (latencia y riesgo de 503 en el plan gratis). Si falla, la tool devuelve error y el agente lo explica.
+10. Memoria de conversaciones en Postgres
+   - Decisión (7/12): `PostgresSaver` de LangGraph (`persistencia.py`) cuando hay `DATABASE_URL`; si no, `InMemorySaver`. Postgres como servicio de Compose, con volumen. Pool de conexiones (psycopg), `setup()` idempotente al arrancar, cierre del pool al salir. La CLI retoma con `--thread`.
+   - Por qué: era el paso 1 de producción y el más barato (el checkpointer es una pieza intercambiable de LangGraph; no tocó grafo, tools ni dominio). Hace real el aislamiento: la clave `seller_id:thread_id` impide abrir conversaciones ajenas. Fail-fast: si la base no responde, `ErrorConfiguracion` al arrancar.
+   - Una confirmación pendiente también sobrevive el reinicio (test). El desalineo memoria/datos que quedaba con el marketplace en memoria se resolvió con la decisión 11.
+11. Marketplace en Postgres (segundo adaptador del puerto)
+   - Decisión (7/12): `MarketplacePostgres` cumple `MarketplaceClient`; se usa cuando hay `DATABASE_URL` (mismo pool que la memoria). Tablas `ordenes`, `preguntas` y `cancelaciones` (idempotencia en tabla, PK `seller_id + idempotency_key`). Seed: `python -m agente_soporte.seed` (TRUNCATE + carga del JSON en una transacción) y `preparar()` siembra solo si está vacío.
+   - Por qué: demuestra la hexagonal con tests, no con palabras: los MISMOS tests de contrato corren contra el simulado y contra Postgres (esquema `marketplace_test`). Dominio, tools y grafo no cambiaron. Alinea memoria y datos tras un reinicio.
+   - Cancelación: una transacción con idempotencia → `SELECT … FOR UPDATE` → `validar_cancelacion` (dominio) → `UPDATE` → registro de la clave. Dos cancelaciones simultáneas: una gana, la otra ve `cancelled` (test con hilos).
+   - Errores de conexión (`OperationalError`, `PoolTimeout`) = transitorios → mismos reintentos con backoff. Las fallas simuladas (`MARKETPLACE_PROB_*`) también aplican, para la demo.
+   - La prioridad de preguntas la sigue decidiendo el dominio (`priorizar_preguntas`), no el SQL; con volumen se empujaría a la consulta (ya hay índice parcial por pendientes).
+   - Los evals siguen con el simulado: cada caso necesita datos limpios y aislados.

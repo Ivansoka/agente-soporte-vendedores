@@ -14,7 +14,7 @@ def agente(mp, *guion, max_vueltas=5) -> Agente:
 
 
 def mensajes(ag: Agente, thread="t1", seller="S-100"):
-    cfg = {"configurable": {"thread_id": thread, "seller_id": seller}}
+    cfg = {"configurable": {"thread_id": f"{seller}:{thread}", "seller_id": seller}}
     return ag.grafo.get_state(cfg).values["messages"]
 
 

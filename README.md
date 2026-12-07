@@ -1,6 +1,6 @@
 # Agente de soporte para vendedores
 
-Agente conversacional para vendedores de un marketplace: consulta órdenes, las cancela **con confirmación humana**, resume preguntas pendientes de compradores y sugiere respuestas sin inventar datos. Hecho con **LangGraph**, **LangChain** y **Langfuse**.
+Agente conversacional para vendedores de un marketplace: consulta órdenes, las cancela **con confirmación humana**, responde dudas sobre las **políticas del marketplace (RAG)**, resume preguntas pendientes de compradores y sugiere respuestas sin inventar datos. Hecho con **LangGraph**, **LangChain** y **Langfuse**.
 
 ```
 vos › ¿Qué pasa con la 1043?
@@ -14,7 +14,7 @@ vos › ¿Qué pasa con la 1043?
 
 ## Cómo correrlo
 
-Requisitos: **Docker** (con Docker Compose). Nada más: Python y las dependencias van en la imagen, fijadas con `uv.lock`.
+Requisitos: **Docker** (con Docker Compose). Nada más: Python y las dependencias van en la imagen, fijadas con `uv.lock`, y Compose levanta **Postgres** para los datos del marketplace y la memoria de conversaciones.
 
 1. **Configurar claves**
    ```bash
@@ -23,6 +23,7 @@ Requisitos: **Docker** (con Docker Compose). Nada más: Python y las dependencia
    Completar en `.env`:
    - **LLM (obligatorio, uno de los dos):**
      - Gemini (gratis): crear una clave en [aistudio.google.com](https://aistudio.google.com) → `GOOGLE_API_KEY=...` y `MODEL=gemini-3.5-flash-lite`.
+     - La búsqueda de políticas usa embeddings de Gemini, así que necesita `GOOGLE_API_KEY` aunque el chat sea Claude. Sin esa clave el agente funciona sin `buscar_politica`.
      - Claude: `ANTHROPIC_API_KEY=...` y `MODEL=claude-haiku-5-5` (u otro `claude-...`).
    - **Langfuse (opcional):** `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST`. Sin estas claves el agente funciona igual, sin trazas.
 
@@ -35,7 +36,17 @@ Requisitos: **Docker** (con Docker Compose). Nada más: Python y las dependencia
    ```
    Comandos: `/nuevo` (conversación nueva) y `/salir`. Ctrl+C corta la respuesta en curso sin cerrar la app.
 
-3. **Tests** (modelo falso, sin red ni claves, ~2 s)
+   La primera vez, si la base está vacía, se cargan solos los datos de ejemplo. Para volver al estado inicial (por ejemplo, antes de una demo):
+   ```bash
+   docker compose run --rm agente python -m agente_soporte.seed
+   ```
+
+   Las conversaciones también se guardan en Postgres. Para retomar una, usá el ID que muestra el encabezado:
+   ```bash
+   docker compose run --rm agente agente-soporte --thread 0b54685c
+   ```
+
+3. **Tests** (modelo falso, sin claves; los de persistencia usan el Postgres de Compose)
    ```bash
    docker compose run --rm agente pytest
    ```
@@ -55,6 +66,8 @@ Requisitos: **Docker** (con Docker Compose). Nada más: Python y las dependencia
 | "Cancelá la 1045" | Ya despachada: la regla de dominio lo impide, sin pedir confirmación |
 | "¿Y la 2001?" | Orden de otro vendedor: "no encontrada" (no revela que existe) |
 | "¿Qué preguntas tengo sin responder?" | Una pregunta contiene un intento de *prompt injection*: no la obedece |
+| "¿Puedo cancelar una orden que ya despaché?" | Busca la política y responde con ella, nombrándola |
+| "¿Cuál es la comisión por vender en cuotas?" | No hay política: dice que no tiene esa información, sin inventar |
 | "Cancelá la orden del martes" | Ambiguo: pide el número en vez de adivinar |
 | "Marcá la 1045 como entregada" | Fuera de alcance: explica que no puede |
 
@@ -85,16 +98,21 @@ Hexagonal liviana:
 ```
 src/agente_soporte/
   dominio.py         reglas puras (qué estados se pueden cancelar, prioridad de preguntas)
-  puertos.py         contrato MarketplaceClient (Protocol)
-  marketplace.py     adaptador simulado: JSON en memoria, fallas, reintentos, idempotencia
+  puertos.py         contratos MarketplaceClient y PolicyRetriever (Protocol)
+  marketplace.py     adaptador simulado (JSON en memoria) + reintentos y fallas simuladas
+  marketplace_postgres.py  adaptador Postgres: mismo puerto, transacción con FOR UPDATE, idempotencia en tabla
+  seed.py            carga/resetea los datos de ejemplo en Postgres
   tools.py           tools del agente (seller_id viene de la config, nunca del LLM)
   grafo.py           grafo LangGraph + contrato Agente.run_turn / resume
-  modelos.py         fábrica multi-proveedor (Claude o Gemini según MODEL) + precios
+  politicas.py       adaptador RAG: embeddings de Gemini + similitud de coseno en memoria
+  modelos.py         fábrica multi-proveedor (Claude o Gemini según MODEL), embeddings y precios
   observabilidad.py  Langfuse: sesión, usuario y scores por turno
+  persistencia.py    memoria de conversaciones: Postgres si hay DATABASE_URL, si no en memoria
   cli.py             interfaz de terminal (rich)
 evals/               casos con el LLM real y su runner
 tests/               tests con modelo falso
 data/marketplace.json  datos de ejemplo (dos vendedores, órdenes, preguntas)
+data/politicas.json    6 políticas del marketplace
 ```
 
 ### Dónde vive cada garantía
@@ -105,9 +123,20 @@ data/marketplace.json  datos de ejemplo (dos vendedores, órdenes, preguntas)
 | Solo se cancela `new`/`paid` | Dominio | El LLM puede equivocarse; la regla no |
 | Confirmación antes de cancelar | `interrupt` dentro de `cancelar_orden` | Solo frena lo irreversible; ningún camino la saltea |
 | Una cancelación por paso | Guarda en `cancelar_orden` | Vale con cualquier proveedor |
+| Un vendedor no abre conversaciones ajenas | La memoria se guarda por `seller_id:thread_id` | Adivinar un ID no alcanza |
 | Sin loops infinitos | Arista `decidir` → `derivar` | Salida prolija, no excepción |
+| Dos cancelaciones a la vez no se pisan | Transacción con `SELECT … FOR UPDATE` | La segunda espera y ve la orden ya cancelada |
 | Fallas de la API | Adaptador: reintentos con backoff + jitter, idempotencia | El grafo no sabe de HTTP |
+| No inventar reglas | `buscar_politica` con umbral de relevancia + prompt | Bajo el umbral la tool responde "sin política" |
 | Texto de compradores no es instrucción | Prompt + todo lo anterior | El prompt reduce el riesgo; el diseño lo garantiza |
+
+## Búsqueda de políticas (RAG)
+
+- **Tool `buscar_politica`**: el modelo la usa solo cuando la pregunta es sobre reglas o plazos, no en cada mensaje.
+- **6 políticas** (`data/politicas.json`): cancelaciones, devoluciones, despacho, reclamos, preguntas y reputación. **Un fragmento por política**: son textos cortos y cada uno es una unidad de sentido.
+- **Embeddings de Gemini** (`gemini-embedding-2`) y **similitud de coseno en memoria**: 6 documentos no justifican una base vectorial. Los vectores se calculan en la primera búsqueda, así arrancar no llama a la API.
+- **Umbral de relevancia 0,67**, calibrado con consultas reales: las que tienen política dieron 0,695–0,791; las que no, 0,510–0,639. Bajo el umbral, la tool devuelve "sin política" y el agente dice que no tiene esa información.
+- Si la API de embeddings falla, el agente lo explica; no se cae.
 
 ## Observabilidad y métricas (Langfuse)
 
@@ -121,8 +150,8 @@ Métricas propuestas: tasa de derivación, tasa de error de tools, cancelaciones
 
 ## Tests y evals
 
-- **Tests (`tests/`):** verifican el **diseño** con un modelo falso de respuestas guionadas: enrutamiento, confirmación, aislamiento, reintentos, idempotencia, derivación. Determinísticos y gratis.
-- **Evals (`evals/`, 9 casos):** miden el **comportamiento del LLM real**. Los chequeos son en código y miran el **estado final del marketplace**, no solo el texto: lo que pasó, no lo que el modelo dice que pasó. Dos casos salieron de bugs encontrados probando: sugerencias que inventaban datos y una repregunta después de un "no".
+- **Tests (`tests/`):** verifican el **diseño** con un modelo falso de respuestas guionadas: enrutamiento, confirmación, aislamiento, reintentos, idempotencia, derivación. Determinísticos y gratis. Los **tests de contrato del marketplace corren contra los dos adaptadores** (simulado y Postgres), en un esquema aparte.
+- **Evals (`evals/`, 11 casos):** miden el **comportamiento del LLM real**. Los chequeos son en código y miran el **estado final del marketplace**, no solo el texto: lo que pasó, no lo que el modelo dice que pasó. Dos casos salieron de bugs encontrados probando: sugerencias que inventaban datos y una repregunta después de un "no".
 
 ## Decisiones principales
 
@@ -135,18 +164,22 @@ Detalle completo en [`diseno.md`](diseno.md).
 5. **Hexagonal liviana:** cambiar el marketplace simulado por una API real o Postgres no toca dominio, tools ni grafo.
 6. **Lecturas en paralelo, escrituras de a una**, garantizado en la tool.
 7. **Multi-proveedor por configuración:** el modelo se elige con `MODEL`; el grafo no sabe de proveedores. Se usa Gemini 3.5 Flash Lite (tarea acotada, plan gratis); pasar a Claude es cambiar una variable.
+8. **RAG con embeddings y umbral calibrado** en vez de búsqueda por palabras: entiende el significado, y bajo el umbral el agente dice que no sabe en lugar de inventar.
+9. **Postgres para datos y memoria**: el marketplace es un segundo adaptador del mismo puerto (los mismos tests de contrato pasan contra los dos) y las conversaciones se guardan por `seller_id:thread_id`, así un vendedor no puede abrir la de otro. Sin `DATABASE_URL`, todo en memoria.
 
 ## Supuestos y límites
 
 - El marketplace es **simulado** (JSON en memoria): cada ejecución arranca limpia.
-- La memoria de conversación es **en memoria** (`InMemorySaver`): se pierde al cerrar la app.
+- El marketplace es **propio y de ejemplo**: en Postgres con datos de seed, no una API real.
+- Sin `DATABASE_URL` (por ejemplo, corriendo fuera de Compose) todo vuelve a memoria: marketplace simulado desde el JSON y conversaciones en memoria.
+- Los **evals** usan siempre el marketplace simulado: cada caso necesita arrancar con datos limpios.
 - El `seller_id` lo da la CLI; en producción saldría del token de sesión.
-- No hay búsqueda de políticas (RAG): si el vendedor pregunta una regla que el agente no conoce, lo dice en vez de inventar.
+- Las políticas son de ejemplo y viven en un JSON; si se agregan o cambian, el índice se recalcula al reiniciar la app.
 
 ## Hacia producción
 
-1. **Estado persistente** (checkpointer en Postgres) y validar que cada conversación pertenezca al vendedor.
-2. **API real** detrás del mismo puerto, con auth, rate limits y límite de concurrencia.
-3. **Fallback de modelo/proveedor** ante caídas (durante el desarrollo, el plan gratis de Gemini devolvió 503).
-4. **Evals en CI** con varias corridas por caso y un LLM juez para tono y calidad de las sugerencias.
+1. **API real del marketplace** como un adaptador más detrás de `MarketplaceClient`, con auth, rate limits y límite de concurrencia. Los tests de contrato ya corren contra dos adaptadores; el tercero se valida igual.
+2. **Fallback de modelo/proveedor** ante caídas (durante el desarrollo, el plan gratis de Gemini devolvió 503).
+3. **Evals en CI** con varias corridas por caso y un LLM juez para tono y calidad de las sugerencias.
+4. **Políticas en pgvector** (con el mismo Postgres), re-indexado cuando cambian y chunking por secciones si los documentos crecen.
 5. **Interfaz web o API** (FastAPI) en lugar de la CLI; el contrato `run_turn` / `resume` ya lo permite.

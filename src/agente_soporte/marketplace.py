@@ -127,6 +127,19 @@ class Fallas:
         return "ok"
 
 
+def red_simulada(fallas: Fallas, dormir: Callable[[float], None]) -> str:
+    """Simula la ida al servidor: latencia y fallas. Devuelve la falla si es
+    para después ("timeout_despues"). La usan los dos adaptadores."""
+    if fallas.latencia_s:
+        dormir(fallas.latencia_s)
+    falla = fallas.siguiente()
+    if falla == "timeout":
+        raise TimeoutMarketplace("timeout")
+    if falla == "500":
+        raise ErrorServidor("HTTP 500")
+    return falla
+
+
 # ---------- Adaptador simulado ----------
 
 class MarketplaceSimulado:
@@ -141,9 +154,8 @@ class MarketplaceSimulado:
         dormir: Callable[[float], None] = time.sleep,
         ahora: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ):
-        datos = json.loads(Path(ruta).read_text(encoding="utf-8"))
-        self._ordenes = {o["id"]: _orden_desde_json(o) for o in datos["ordenes"]}
-        self._preguntas = [_pregunta_desde_json(p) for p in datos["preguntas"]]
+        ordenes, self._preguntas = cargar_datos(ruta)
+        self._ordenes = {o.id: o for o in ordenes}
         self._fallas = fallas or Fallas()
         self._reintentos = reintentos
         self._dormir = dormir
@@ -178,15 +190,7 @@ class MarketplaceSimulado:
         return con_reintentos(operacion, fn, self._reintentos, self._dormir)
 
     def _red_antes(self) -> str:
-        """Simula la ida al servidor. Devuelve la falla si es para después."""
-        if self._fallas.latencia_s:
-            self._dormir(self._fallas.latencia_s)
-        falla = self._fallas.siguiente()
-        if falla == "timeout":
-            raise TimeoutMarketplace("timeout")
-        if falla == "500":
-            raise ErrorServidor("HTTP 500")
-        return falla
+        return red_simulada(self._fallas, self._dormir)
 
     def _obtener(self, seller_id: str, order_id: str) -> Orden:
         self._red_antes()
@@ -217,6 +221,13 @@ class MarketplaceSimulado:
         if falla == "timeout_despues":
             raise TimeoutMarketplace("timeout después de escribir")
         return cancelada
+
+
+def cargar_datos(ruta: Path = RUTA_DATOS) -> tuple[list[Orden], list[Pregunta]]:
+    """Datos de ejemplo: los usan el simulado y el seed de Postgres."""
+    datos = json.loads(Path(ruta).read_text(encoding="utf-8"))
+    return ([_orden_desde_json(o) for o in datos["ordenes"]],
+            [_pregunta_desde_json(p) for p in datos["preguntas"]])
 
 
 def _orden_desde_json(o: dict) -> Orden:

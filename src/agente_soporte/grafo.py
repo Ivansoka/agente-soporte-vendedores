@@ -34,7 +34,7 @@ from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
 from langgraph.types import Command
 
-from agente_soporte.puertos import MarketplaceClient
+from agente_soporte.puertos import MarketplaceClient, PolicyRetriever
 from agente_soporte.tools import crear_tools
 
 MAX_VUELTAS = 5  # rondas de tools por turno; la siguiente deriva a un humano
@@ -64,6 +64,10 @@ falta un dato, dejá un marcador para que lo complete el vendedor, por ejemplo \
 preguntá antes de actuar.
 - Fuera de alcance: crear órdenes, cambiar estados de envío (despachada, \
 entregada) y métricas de ventas. Decí que no podés y por qué, sin inventar.
+- Preguntas sobre reglas, plazos o qué se puede hacer: usá buscar_politica y \
+respondé solo con lo que diga la política, nombrando cuál es. Si devuelve \
+"sin_politica", decí que no tenés esa información y sugerí consultar con \
+soporte: no inventes reglas, plazos, comisiones ni montos.
 - Respondé en español, breve y concreto.
 """
 
@@ -152,8 +156,9 @@ def construir_grafo(
     marketplace: MarketplaceClient,
     checkpointer: BaseCheckpointSaver | None = None,
     max_vueltas: int = MAX_VUELTAS,
+    politicas: PolicyRetriever | None = None,
 ):
-    tools = crear_tools(marketplace)
+    tools = crear_tools(marketplace, politicas=politicas)
     # Tools en paralelo permitidas (decisión 7): lecturas a la vez, escrituras
     # de a una. Esa garantía la aplica cancelar_orden, con cualquier proveedor.
     modelo_con_tools = modelo.bind_tools(tools)
@@ -213,8 +218,9 @@ class Agente:
         callbacks: list[BaseCallbackHandler] | None = None,
         max_vueltas: int = MAX_VUELTAS,
         tags: list[str] | None = None,
+        politicas: PolicyRetriever | None = None,
     ):
-        self.grafo = construir_grafo(modelo, marketplace, checkpointer, max_vueltas)
+        self.grafo = construir_grafo(modelo, marketplace, checkpointer, max_vueltas, politicas)
         self._callbacks = callbacks or []
         self._tags = tags or []  # p. ej. ["eval"]: Langfuse los muestra como tags de la traza
         self._max_vueltas = max_vueltas
@@ -222,7 +228,9 @@ class Agente:
     def _config(self, seller_id: str, thread_id: str) -> dict:
         return {
             # seller_id lo pone el sistema; las tools lo leen de acá.
-            "configurable": {"thread_id": thread_id, "seller_id": seller_id},
+            # La memoria se guarda por (vendedor, conversación): aunque alguien
+            # adivine un thread_id ajeno, con su seller_id es otra clave.
+            "configurable": {"thread_id": f"{seller_id}:{thread_id}", "seller_id": seller_id},
             "callbacks": self._callbacks,
             # Observabilidad: Langfuse agrupa las trazas por conversación y por
             # vendedor. Sin el handler de Langfuse estas claves no hacen nada.
@@ -290,11 +298,24 @@ def crear_agente(callbacks: list[BaseCallbackHandler] | None = None) -> Agente:
     (Claude o Gemini) y el marketplace simulado con fallas del .env.
     Lanza ErrorConfiguracion si falta algo: falla al arrancar, no después."""
     from agente_soporte.marketplace import Fallas, MarketplaceSimulado
-    from agente_soporte.modelos import crear_modelo
+    from agente_soporte.modelos import crear_embeddings, crear_modelo
+    from agente_soporte.persistencia import crear_checkpointer, pool_postgres
+    from agente_soporte.politicas import BuscadorPoliticas
 
     modelo, _ = crear_modelo()
+    pool = pool_postgres()  # None sin DATABASE_URL
+    if pool is not None:
+        from agente_soporte.marketplace_postgres import MarketplacePostgres
+
+        marketplace = MarketplacePostgres(pool, fallas=Fallas.desde_env())
+        marketplace.preparar()  # tablas + seed si está vacío
+    else:
+        marketplace = MarketplaceSimulado(fallas=Fallas.desde_env())
+    embeddings = crear_embeddings()  # None si no hay GOOGLE_API_KEY
     return Agente(
         modelo=modelo,
-        marketplace=MarketplaceSimulado(fallas=Fallas.desde_env()),
+        marketplace=marketplace,  # mismo puerto, otro adaptador
+        checkpointer=crear_checkpointer(),  # Postgres si hay DATABASE_URL
         callbacks=callbacks,
+        politicas=BuscadorPoliticas(embeddings) if embeddings else None,
     )

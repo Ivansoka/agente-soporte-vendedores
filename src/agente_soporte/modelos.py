@@ -11,6 +11,7 @@ import os
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
 
 MAX_TOKENS = 16000  # el razonamiento interno del modelo consume de este tope
@@ -86,3 +87,19 @@ def crear_modelo(modelo: str | None = None) -> tuple[BaseChatModel, Proveedor]:
             f"MODEL='{modelo}' usa {proveedor.nombre}, pero falta {proveedor.variable_clave} en el .env."
         )
     return proveedor.crear(modelo), proveedor
+
+
+EMBEDDINGS_POR_DEFECTO = "gemini-embedding-2"
+
+
+def crear_embeddings() -> Embeddings | None:
+    """Embeddings para buscar políticas. Usa Gemini aunque el chat sea Claude
+    (Anthropic no ofrece embeddings). Sin GOOGLE_API_KEY devuelve None y el
+    agente funciona sin buscar_politica."""
+    if not os.getenv("GOOGLE_API_KEY"):
+        return None
+    from langchain_google_genai import GoogleGenerativeAIEmbeddings
+
+    return GoogleGenerativeAIEmbeddings(
+        model=os.getenv("EMBEDDINGS_MODEL", EMBEDDINGS_POR_DEFECTO)
+    )

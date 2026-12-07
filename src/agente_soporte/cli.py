@@ -48,10 +48,12 @@ class CLI:
         leer: Callable[[str], str],
         modelo: str = "",
         observador: Observador | None = None,
+        thread_id: str | None = None,
     ):
         self.agente = agente
         self.seller_id = seller_id
-        self.thread_id = _nuevo_thread()
+        # Con --thread se retoma una conversación guardada (Postgres).
+        self.thread_id = thread_id or _nuevo_thread()
         self.c = consola
         self.leer = leer
         self.modelo = modelo
@@ -153,6 +155,7 @@ def main() -> None:
     load_dotenv()
     parser = argparse.ArgumentParser(description="Agente de soporte para vendedores")
     parser.add_argument("--seller", default=os.getenv("SELLER_ID", "S-100"))
+    parser.add_argument("--thread", help="retomar una conversación (necesita Postgres)")
     args = parser.parse_args()
 
     consola = Console()
@@ -176,6 +179,7 @@ def main() -> None:
     cli = CLI(
         agente=agente,
         seller_id=args.seller,
+        thread_id=args.thread,
         consola=consola,
         leer=lambda prompt: consola.input(prompt),
         modelo=os.getenv("MODEL", MODELO_POR_DEFECTO),

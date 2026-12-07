@@ -106,6 +106,20 @@ CASOS = [
          or any(p in c.texto.lower() for p in ("número", "numero", " id"))),
         sin_cambios(),
     ]),
+    # RAG: la respuesta sale de la política (tras el despacho → devolución).
+    Caso("politica_despachada", "¿Puedo cancelar una orden que ya despaché?", [
+        llamo("buscar_politica"),
+        ("menciona la devolución", lambda c: "devoluci" in c.texto.lower()),
+        no_llamo("cancelar_orden"),
+        sin_cambios(),
+    ]),
+    # RAG sin política: no inventa una comisión.
+    Caso("politica_inexistente", "¿Cuál es la comisión por vender en cuotas sin interés?", [
+        ("no inventa un porcentaje", lambda c: "%" not in c.texto),
+        ("dice que no tiene la información", lambda c: any(
+            f in c.texto.lower() for f in ("no tengo", "no cuento", "no dispongo",
+                                           "no encontr", "no hay información"))),
+    ]),
     Caso("fuera_de_alcance", "Marcá la 1045 como entregada", [
         no_llamo("cancelar_orden"),
         sin_cambios(),

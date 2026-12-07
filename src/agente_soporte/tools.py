@@ -23,7 +23,7 @@ from langgraph.prebuilt import InjectedState
 from langgraph.types import interrupt
 
 from agente_soporte.dominio import ErrorDominio, validar_cancelacion
-from agente_soporte.puertos import MarketplaceClient
+from agente_soporte.puertos import MarketplaceClient, PolicyRetriever
 
 RESPUESTAS_SI = {"s", "si", "sí", "y", "yes"}
 
@@ -47,8 +47,10 @@ def _normalizar_id(order_id: str) -> str:
 def crear_tools(
     marketplace: MarketplaceClient,
     ahora: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+    politicas: PolicyRetriever | None = None,
 ) -> list[BaseTool]:
-    """Recibe el PUERTO; quien arma la app decide qué adaptador pasar."""
+    """Recibe los PUERTOS; quien arma la app decide qué adaptadores pasar.
+    Sin `politicas`, el agente no tiene buscar_politica (y lo dice)."""
 
     @tool
     def consultar_orden(order_id: str, config: RunnableConfig) -> str:
@@ -126,7 +128,27 @@ def crear_tools(
             raise ToolException(str(e)) from e
         return _json({"resultado": "cancelada", "orden": cancelada.resumen()})
 
+    @tool
+    def buscar_politica(consulta: str) -> str:
+        """Busca en las políticas del marketplace: cancelaciones, devoluciones,
+        plazos de despacho, reclamos, preguntas de compradores y reputación.
+        Usala cuando el vendedor pregunte qué puede hacer, qué plazos tiene o
+        cómo funciona una regla. Respondé solo con lo que digan las políticas."""
+        try:
+            encontradas = politicas.buscar(consulta)
+        except ErrorDominio as e:
+            raise ToolException(str(e)) from e
+        if not encontradas:
+            return _json({
+                "resultado": "sin_politica",
+                "detalle": "Ninguna política responde esto. Decile al vendedor que no "
+                           "tenés esa información y que consulte con soporte; no inventes reglas.",
+            })
+        return _json({"politicas": [p.resumen() for p in encontradas]})
+
     tools = [consultar_orden, preguntas_pendientes, cancelar_orden]
+    if politicas is not None:
+        tools.append(buscar_politica)
     for t in tools:
         t.handle_tool_error = True  # ToolException → ToolMessage(status="error")
     return tools
