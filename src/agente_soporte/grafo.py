@@ -144,14 +144,11 @@ def construir_grafo(
     marketplace: MarketplaceClient,
     checkpointer: BaseCheckpointSaver | None = None,
     max_vueltas: int = MAX_VUELTAS,
-    tools_de_a_una: bool = True,
 ):
     tools = crear_tools(marketplace)
-    # De a una tool por vez si el proveedor lo permite: traza lineal (decisión 7).
-    # El grafo no sabe de proveedores: lo decide quien arma la app. La garantía
-    # crítica (una sola cancelación por paso) la aplica cancelar_orden igual.
-    opciones = {"parallel_tool_calls": False} if tools_de_a_una else {}
-    modelo_con_tools = modelo.bind_tools(tools, **opciones)
+    # Tools en paralelo permitidas (decisión 7): lecturas a la vez, escrituras
+    # de a una. Esa garantía la aplica cancelar_orden, con cualquier proveedor.
+    modelo_con_tools = modelo.bind_tools(tools)
 
     def llm(state: State) -> dict:
         # El system prompt no se guarda en el estado: se antepone en cada
@@ -207,11 +204,8 @@ class Agente:
         checkpointer: BaseCheckpointSaver | None = None,
         callbacks: list[BaseCallbackHandler] | None = None,
         max_vueltas: int = MAX_VUELTAS,
-        tools_de_a_una: bool = True,
     ):
-        self.grafo = construir_grafo(
-            modelo, marketplace, checkpointer, max_vueltas, tools_de_a_una
-        )
+        self.grafo = construir_grafo(modelo, marketplace, checkpointer, max_vueltas)
         self._callbacks = callbacks or []
         self._max_vueltas = max_vueltas
 
@@ -279,10 +273,9 @@ def crear_agente(callbacks: list[BaseCallbackHandler] | None = None) -> Agente:
     from agente_soporte.marketplace import Fallas, MarketplaceSimulado
     from agente_soporte.modelos import crear_modelo
 
-    modelo, proveedor = crear_modelo()
+    modelo, _ = crear_modelo()
     return Agente(
         modelo=modelo,
         marketplace=MarketplaceSimulado(fallas=Fallas.desde_env()),
         callbacks=callbacks,
-        tools_de_a_una=proveedor.tools_de_a_una,
     )

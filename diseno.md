@@ -33,7 +33,7 @@ Supuesto base: marketplace tipo MELI. El `seller_id` lo inyecta el sistema desde
 1. FastAPI con auth token→seller_id.
 2. Postgres: checkpointer (`PostgresSaver`) → adaptador de datos → (vectores solo en la slide).
 3. Tool `metricas_ventas(periodo)`.
-4. Tools en paralelo solo para lectura (~20 min): activar el paralelo y que `cancelar_orden` rechace más de una cancelación por mensaje (un solo `interrupt` por paso). Mismo principio que un read-write lock (`sync.RWMutex` en MELI) y que los hints `readOnlyHint`/`destructiveHint` de MCP. En producción: límite de concurrencia para no pegarle al rate limit.
+4. ~~Tools en paralelo solo para lectura~~ → HECHO el 7/12 (ver decisión 7). En producción: límite de concurrencia para no pegarle al rate limit.
 
 ## 2. Grafo
 
@@ -121,7 +121,7 @@ Determinística, en código. `recursion_limit` de LangGraph queda como red de se
 - **Tests vs evals:** el grafo se testea con un modelo falso (respuestas guionadas, determinístico, gratis); el comportamiento de Claude se mide con evals.
 
 - **Re-ejecución al retomar:** después de `interrupt`, LangGraph vuelve a correr el nodo `tools` desde el principio. Todo lo que está antes del `interrupt` tiene que ser idempotente (lecturas). La escritura va después.
-- **Tool calls de a una (DECIDIDO):** `bind_tools(..., parallel_tool_calls=False)`. Cada acción irreversible tiene su propia confirmación (nunca dos `interrupt` en el mismo paso) y la traza es lineal. Costo: una vuelta extra al LLM cuando hacen falta varias consultas. En producción, con métricas de latencia: paralelo solo para tools de lectura.
+- **Lecturas en paralelo, escrituras de a una (DECIDIDO, ver decisión 7):** el modelo puede pedir varias tools juntas; `cancelar_orden` rechaza más de una cancelación en el mismo paso (nunca dos `interrupt` juntos). La garantía vive en la tool, no en una opción del proveedor.
 - **Salida de las tools:** resúmenes chicos, sin datos personales del comprador. Lo que entra a `messages` queda en el contexto y en Langfuse.
 - **Observabilidad:** cada nodo es un span en Langfuse con nombre propio; metadata de la traza: `session_id = thread_id`, `user_id = seller_id`, tags (`derivado`, `cancelacion_confirmada`, `tool_error`).
 - **`thread_id` lo genera el sistema:** con `InMemorySaver`, quien conoce un `thread_id` ve esa conversación. En producción, validar que el thread pertenezca al vendedor.
@@ -149,5 +149,5 @@ Determinística, en código. `recursion_limit` de LangGraph queda como red de se
    - Decisión: hexagonal liviana, interfaces solo donde hay una segunda implementación real.
    - Por qué: hoy me deja enchufar un cliente que falla a propósito en tests y evals (timeout, 500); mañana, migrar a Postgres o a una API real sin tocar dominio, tools ni grafo.
 7. Tools de a una vs en paralelo
-   - Decisión: de a una (`parallel_tool_calls=False`) para el freeze. Evolución: paralelo solo para lecturas (extra #4).
-   - Por qué: cada cancelación tiene su propia confirmación (nunca dos `interrupt` juntos), la traza es lineal y hay menos casos para testear. El costo es una vuelta extra al LLM cuando hacen falta varias consultas.
+   - Decisión (revisada el 7/12): lecturas en paralelo, escrituras de a una. `cancelar_orden` rechaza varias cancelaciones en el mismo paso.
+   - Por qué: la versión anterior (todo de a una con `parallel_tool_calls=False`) dependía de una opción que Gemini no tiene. Con la guarda en la tool, la garantía vale con cualquier proveedor, las lecturas ahorran vueltas al LLM (menos latencia y costo) y el código queda más simple. Mismo principio que un read-write lock (`sync.RWMutex` en MELI) y que los hints `readOnlyHint`/`destructiveHint` de MCP. Costo: la traza en Langfuse ya no es siempre lineal.

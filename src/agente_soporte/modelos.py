@@ -1,8 +1,8 @@
 """Fábrica de modelos multi-proveedor. Es el ÚNICO lugar que conoce proveedores.
 
-Cada proveedor declara sus capacidades; el grafo recibe un BaseChatModel y
-parámetros explícitos, nunca pregunta "¿qué proveedor sos?". Agregar un
-proveedor = una entrada en PROVEEDORES.
+El grafo recibe un BaseChatModel y nunca pregunta "¿qué proveedor sos?".
+Agregar un proveedor = una entrada en PROVEEDORES. Si un proveedor tuviera
+una capacidad distinta que importe, se declara acá y se pasa explícita.
 """
 
 from __future__ import annotations
@@ -38,14 +38,12 @@ class Proveedor:
     nombre: str
     prefijo: str
     variable_clave: str
-    # ¿Se puede forzar una tool por respuesta? Anthropic sí; Gemini no.
-    tools_de_a_una: bool
     crear: Callable[[str], BaseChatModel]
 
 
 PROVEEDORES = (
-    Proveedor("anthropic", "claude-", "ANTHROPIC_API_KEY", True, _anthropic),
-    Proveedor("google", "gemini-", "GOOGLE_API_KEY", False, _google),
+    Proveedor("anthropic", "claude-", "ANTHROPIC_API_KEY", _anthropic),
+    Proveedor("google", "gemini-", "GOOGLE_API_KEY", _google),
 )
 
 

@@ -1,9 +1,6 @@
 import pytest
 
-from agente_soporte.grafo import construir_grafo
-from agente_soporte.marketplace import MarketplaceSimulado
 from agente_soporte.modelos import ErrorConfiguracion, crear_modelo, resolver_proveedor
-from tests.fakes import ModeloFalso
 
 
 @pytest.fixture(autouse=True)
@@ -30,27 +27,13 @@ def test_falta_la_clave_del_proveedor(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "modelo, clave, clase, de_a_una",
+    "modelo, clave, clase",
     [
-        ("claude-haiku-5-5", "ANTHROPIC_API_KEY", "ChatAnthropic", True),
-        ("gemini-x-flash", "GOOGLE_API_KEY", "ChatGoogleGenerativeAI", False),
+        ("claude-haiku-5-5", "ANTHROPIC_API_KEY", "ChatAnthropic"),
+        ("gemini-x-flash", "GOOGLE_API_KEY", "ChatGoogleGenerativeAI"),
     ],
 )
-def test_crea_el_modelo_y_declara_capacidades(monkeypatch, modelo, clave, clase, de_a_una):
+def test_crea_el_modelo_del_proveedor(monkeypatch, modelo, clave, clase):
     monkeypatch.setenv(clave, "fake")
-    llm, proveedor = crear_modelo(modelo)
+    llm, _ = crear_modelo(modelo)
     assert type(llm).__name__ == clase
-    assert proveedor.tools_de_a_una is de_a_una
-
-
-class ModeloQueAnota(ModeloFalso):
-    def bind_tools(self, tools, **kwargs):
-        self.__dict__["opciones"] = kwargs
-        return self
-
-
-@pytest.mark.parametrize("de_a_una, esperado", [(True, {"parallel_tool_calls": False}), (False, {})])
-def test_el_grafo_pide_tools_de_a_una_solo_si_se_lo_indican(de_a_una, esperado):
-    modelo = ModeloQueAnota(messages=iter([]))
-    construir_grafo(modelo, MarketplaceSimulado(), tools_de_a_una=de_a_una)
-    assert modelo.__dict__["opciones"] == esperado
