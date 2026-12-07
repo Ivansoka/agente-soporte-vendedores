@@ -144,7 +144,7 @@ class CLI:
             partes.append(f"{r.tokens['total_tokens']:,} tokens".replace(",", "."))
         costo = costo_usd(self.modelo, r.tokens)
         if costo is not None:
-            partes.append(f"USD {costo:.4f}")
+            partes.append(f"≈ USD {costo:.4f}")  # estimado; el costo real lo calcula Langfuse
         partes.append(f"{len(r.tools)} tools")
         self.c.print(f"  [dim]{' · '.join(partes)}[/]")
 
