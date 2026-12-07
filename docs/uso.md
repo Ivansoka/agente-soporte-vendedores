@@ -110,7 +110,7 @@ docker compose run --rm -e MARKETPLACE_PROB_TIMEOUT=0.5 agent
 | `make api` | API + chat web en http://localhost:8000 |
 | `make cli` | Chat por consola (`SELLER=S-200`, `THREAD=<id>` para retomar) |
 | `make test` | Tests |
-| `make evals` | Evals con el LLM real (`CASE=<nombre>` para uno) |
+| `make evals` | Evals con el LLM real (`CASE=<nombre>` para uno; `STREAM=1` por el camino del chat web) |
 | `make metrics` | Métricas desde Langfuse (`DAYS=1`, `EVALS=1`) — ver [métricas](metricas.md) |
 | `make seed` | Datos de ejemplo de vuelta al estado inicial |
 | `make key` | API key para un vendedor (`SELLER=...`) |
