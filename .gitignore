@@ -1,0 +1,10 @@
+.venv/
+.env
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Material personal de preparación (no va a la entrega)
+preguntas-defensa.md
+roadmap.md
+*.pdf
