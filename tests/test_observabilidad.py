@@ -61,3 +61,10 @@ def test_si_langfuse_falla_el_agente_sigue():
 def test_sin_claves_no_hay_observabilidad(monkeypatch):
     monkeypatch.delenv("LANGFUSE_PUBLIC_KEY", raising=False)
     assert Observabilidad.desde_env() is None
+
+
+def test_registra_el_resultado_del_eval_con_comentario():
+    c = ClienteFalso()
+    Observabilidad(c, HandlerFalso()).registrar_eval(False, "falló: no vuelve a preguntar")
+    assert c.scores[0]["name"] == "eval_ok" and c.scores[0]["value"] == 0
+    assert c.scores[0]["comment"] == "falló: no vuelve a preguntar"

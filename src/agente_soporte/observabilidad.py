@@ -51,10 +51,20 @@ class Observabilidad:
         if confirmacion is not None:
             estado = "confirmada" if confirmacion.strip().lower() in RESPUESTAS_SI else "rechazada"
             scores.append(("cancelacion", estado, "CATEGORICAL"))
+        self._enviar(trace_id, scores)
+
+    def registrar_eval(self, ok: bool, comentario: str = "") -> None:
+        """Resultado de un caso de eval en la última traza: filtrar eval_ok = 0."""
+        trace_id = self._handler.last_trace_id
+        if trace_id:
+            self._enviar(trace_id, [("eval_ok", 1 if ok else 0, "BOOLEAN")], comentario)
+
+    def _enviar(self, trace_id: str, scores: list, comentario: str = "") -> None:
         try:
             for nombre, valor, tipo in scores:
                 self._cliente.create_score(
-                    trace_id=trace_id, name=nombre, value=valor, data_type=tipo
+                    trace_id=trace_id, name=nombre, value=valor, data_type=tipo,
+                    comment=comentario or None,
                 )
         except Exception:  # noqa: BLE001 — la observabilidad no rompe el agente
             log.warning("No se pudieron registrar los scores en Langfuse", exc_info=True)

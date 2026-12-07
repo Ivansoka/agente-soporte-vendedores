@@ -38,3 +38,23 @@ def test_un_error_del_modelo_no_corta_la_corrida():
 def test_los_nombres_de_caso_son_unicos():
     nombres = [c.nombre for c in CASOS]
     assert len(nombres) == len(set(nombres))
+
+
+def test_con_observabilidad_registra_eval_ok_y_que_fallo():
+    class Obs:
+        def __init__(self):
+            self.evals, self.turnos = [], []
+
+        def registrar(self, r, confirmacion):
+            self.turnos.append(confirmacion)
+
+        def registrar_eval(self, ok, comentario):
+            self.evals.append((ok, comentario))
+
+    obs = Obs()
+    correr_caso(caso("cancelar_rechazado"), fabrica(
+        pide("cancelar_orden", order_id="1044", motivo="sin stock"),
+        responde("¿Confirmás que querés cancelarla?"),
+    ), obs)
+    assert obs.turnos == ["n"]
+    assert obs.evals == [(False, "falló: no vuelve a preguntar")]

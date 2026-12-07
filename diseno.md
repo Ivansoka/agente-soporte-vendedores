@@ -23,7 +23,7 @@ Supuesto base: marketplace tipo MELI. El `seller_id` lo inyecta el sistema desde
 - API simulada con timeout/500: reintentos con backoff → si sigue fallando, avisa y no inventa el estado.
 
 ### Comportamiento base
-- Si falta un dato o es ambiguo ("cancelá la orden del martes"), el agente pregunta en vez de adivinar. Va en el prompt y en un caso de eval.
+- Si falta un dato o es ambiguo ("cancelá la orden del martes"), el agente pregunta en vez de adivinar. Va en el prompt (probado a mano: pide el número de orden). Caso de eval: pendiente.
 - Línea de costo/latencia/tools por turno en la CLI (bloque de Langfuse del lunes, ~10 min). Tokens de `usage_metadata`, precio en config.
 
 ### Si hay tiempo dentro del bloque de Langfuse (lunes)
@@ -123,7 +123,9 @@ Determinística, en código. `recursion_limit` de LangGraph queda como red de se
 - **Re-ejecución al retomar:** después de `interrupt`, LangGraph vuelve a correr el nodo `tools` desde el principio. Todo lo que está antes del `interrupt` tiene que ser idempotente (lecturas). La escritura va después.
 - **Lecturas en paralelo, escrituras de a una (DECIDIDO, ver decisión 7):** el modelo puede pedir varias tools juntas; `cancelar_orden` rechaza más de una cancelación en el mismo paso (nunca dos `interrupt` juntos). La garantía vive en la tool, no en una opción del proveedor.
 - **Salida de las tools:** resúmenes chicos, sin datos personales del comprador. Lo que entra a `messages` queda en el contexto y en Langfuse.
-- **Observabilidad:** cada nodo es un span en Langfuse con nombre propio; metadata de la traza: `session_id = thread_id`, `user_id = seller_id`, tags (`derivado`, `cancelacion_confirmada`, `tool_error`).
+- **Observabilidad (`observabilidad.py`):** Langfuse vive en el borde; el grafo y las tools no lo conocen. Cada turno es una traza `turno` (cada nodo, un span); sesión = `thread_id`, usuario = `seller_id` (van en la metadata de la config). Al terminar el turno se registran **scores**: `derivado`, `errores_tools`, `sin_texto`, `cancelacion` (confirmada/rechazada). Se eligieron scores y no tags porque el resultado se conoce al final y los scores se pueden graficar. Si Langfuse falla, se loguea y el agente sigue.
+- **Evals (`evals/`, 8 casos, 8/8 OK con Gemini 3.5 Flash Lite):** consulta, cancelación confirmada y rechazada, cancelación de una despachada, orden ajena, injection, sugerencias sin inventar y fuera de alcance. Chequeos en código sobre el texto, las tools llamadas y el **estado final del marketplace** (lo que pasó, no lo que el modelo dice). Marketplace nuevo por caso; trazas con tag `eval` y score `eval_ok` en Langfuse (el comentario dice qué chequeo falló); código de salida 1 si algo falla. Sin LLM juez: determinístico, gratis y fácil de defender; el juez queda para producción (tono, calidad de la sugerencia).
+- **Bugs encontrados con el LLM real (y convertidos en casos de eval):** inventaba datos del producto en las sugerencias (fix: marcadores `[completar: ...]`); tras un "n" volvía a pedir confirmación por texto (visto en la traza de Langfuse; fix: regla en el prompt).
 - **`thread_id` lo genera el sistema:** con `InMemorySaver`, quien conoce un `thread_id` ve esa conversación. En producción, validar que el thread pertenezca al vendedor.
 
 ## 3. Decisiones

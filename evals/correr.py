@@ -35,7 +35,17 @@ class Resultado:
         return self.error is None and all(ok for _, ok in self.chequeos)
 
 
-def correr_caso(caso: Caso, crear_agente, max_confirmaciones: int = 3) -> Resultado:
+def correr_caso(caso: Caso, crear_agente, obs=None, max_confirmaciones: int = 3) -> Resultado:
+    """obs (opcional): Observabilidad. Registra los scores del agente y eval_ok."""
+    resultado = _correr(caso, crear_agente, max_confirmaciones, obs)
+    if obs:
+        fallidos = [n for n, ok in resultado.chequeos if not ok]
+        comentario = resultado.error or ("falló: " + "; ".join(fallidos) if fallidos else "ok")
+        obs.registrar_eval(resultado.ok, comentario)
+    return resultado
+
+
+def _correr(caso: Caso, crear_agente, max_confirmaciones: int, obs) -> Resultado:
     mp = MarketplaceSimulado()
     agente: Agente = crear_agente(mp, ["eval", f"eval:{caso.nombre}", *caso.tags])
     thread = f"eval-{caso.nombre}-{uuid.uuid4().hex[:6]}"
@@ -50,6 +60,8 @@ def correr_caso(caso: Caso, crear_agente, max_confirmaciones: int = 3) -> Result
             raise RuntimeError("pidió confirmación demasiadas veces")
     except Exception as e:  # noqa: BLE001 — un caso que falla no corta la corrida
         return Resultado(caso.nombre, [], time.perf_counter() - inicio, f"{type(e).__name__}: {e}")
+    if obs:
+        obs.registrar(r, caso.confirmar if confirmaciones else None)
     corrida = Corrida(r.texto, [t["name"] for t in r.tools], confirmaciones, mp)
     chequeos = [(nombre, bool(f(corrida))) for nombre, f in caso.chequeos]
     return Resultado(caso.nombre, chequeos, time.perf_counter() - inicio)
@@ -73,7 +85,7 @@ def main() -> None:
     resultados = []
     for caso in casos:
         consola.print(f"[dim]→ {caso.nombre}…[/]")
-        resultados.append(correr_caso(caso, crear_agente))
+        resultados.append(correr_caso(caso, crear_agente, obs))
     if obs:
         obs.cerrar()
 
