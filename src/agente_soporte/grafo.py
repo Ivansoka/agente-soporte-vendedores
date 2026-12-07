@@ -34,6 +34,7 @@ from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
 from langgraph.types import Command
 
+from agente_soporte.dominio import es_rechazo_de_regla
 from agente_soporte.puertos import MarketplaceClient, PolicyRetriever
 from agente_soporte.tools import crear_tools
 
@@ -101,8 +102,11 @@ class Respuesta:
     # Si el modelo no devolvió texto: el stop_reason (refusal, max_tokens...)
     # o "vacia". None = respuesta normal. Sirve para métricas en Langfuse.
     sin_texto: str | None = None
-    errores_tools: int = 0  # tools que devolvieron error en el turno
+    errores_tools: int = 0  # tools que devolvieron error en el turno (todos)
+    rechazos_regla: int = 0  # de esos, rechazos por reglas de negocio (no son fallas)
     modelo: str | None = None  # el que respondió (distinto del configurado = respaldo)
+    # Si el turno buscó políticas: "encontrada" o "sin_politica" (cobertura del RAG).
+    politica: str | None = None
 
 
 @dataclass
@@ -158,6 +162,15 @@ def cerrar_tool_calls(ultimo: AnyMessage, motivo: str) -> list[ToolMessage]:
         ToolMessage(content=motivo, tool_call_id=tc["id"], name=tc["name"], status="error")
         for tc in ultimo.tool_calls
     ]
+
+
+def _resultado_politica(turno: list[AnyMessage]) -> str | None:
+    busquedas = [m for m in turno if isinstance(m, ToolMessage)
+                 and m.name == "buscar_politica" and m.status != "error"]
+    if not busquedas:
+        return None
+    vacias = any('"sin_politica"' in str(m.content) for m in busquedas)
+    return "sin_politica" if vacias else "encontrada"
 
 
 def _ticket(config: dict) -> str:
@@ -321,10 +334,12 @@ class Agente:
             tokens=_tokens_del_turno(msgs),
             sin_texto=sin_texto,
             modelo=(ultimo.response_metadata or {}).get("model_name") if isinstance(ultimo, AIMessage) else None,
-            errores_tools=sum(
-                1 for m in mensajes_del_turno(msgs)
+            politica=_resultado_politica(mensajes_del_turno(msgs)),
+            errores_tools=len(errores := [
+                m for m in mensajes_del_turno(msgs)
                 if isinstance(m, ToolMessage) and m.status == "error"
-            ),
+            ]),
+            rechazos_regla=sum(1 for m in errores if es_rechazo_de_regla(m.content)),
         )
 
 

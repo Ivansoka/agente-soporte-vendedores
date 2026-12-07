@@ -43,6 +43,7 @@ def test_error_de_tool_vuelve_al_llm_y_no_rompe(mp):
     tool_msg = [m for m in mensajes(ag) if isinstance(m, ToolMessage)][0]
     assert tool_msg.status == "error"
     assert r.errores_tools == 1
+    assert r.rechazos_regla == 1  # orden ajena/inexistente: regla, no falla
 
 
 def test_el_seller_id_lo_pone_el_sistema(mp):
@@ -202,3 +203,16 @@ def test_error_inesperado_en_tool_no_rompe_la_conversacion():
     pedido = next(m for m in msgs if isinstance(m, AIMessage) and m.tool_calls)
     cierre = next(m for m in msgs if isinstance(m, ToolMessage))
     assert cierre.tool_call_id == pedido.tool_calls[0]["id"] and cierre.status == "error"
+
+
+def test_respuesta_dice_si_la_busqueda_de_politicas_encontro_algo(mp):
+    from agente_soporte.politicas import BuscadorPoliticas
+    from tests.fakes import EmbeddingsFalsos
+
+    pol = BuscadorPoliticas(EmbeddingsFalsos(), umbral=2.0)  # umbral imposible: nunca encuentra
+    ag = Agente(ModeloFalso(messages=iter([pide("buscar_politica", consulta="comisiones"),
+                                           responde("No tengo esa información.")])),
+                mp, politicas=pol)
+    assert ag.run_turn("S-100", "t1", "¿comisiones?").politica == "sin_politica"
+    ag2 = Agente(ModeloFalso(messages=iter([responde("Hola.")])), mp)
+    assert ag2.run_turn("S-100", "t2", "hola").politica is None

@@ -3,7 +3,8 @@
 - Cada turno es una traza. La sesión (thread_id) y el usuario (seller_id)
   los pone Agente en la metadata de la config; el CallbackHandler los lee.
 - Al terminar el turno se registran scores con el resultado: derivado,
-  errores de tools, respuesta sin texto y cancelación confirmada/rechazada.
+  errores de tools, respuesta sin texto, cancelación confirmada/rechazada y
+  resultado de la búsqueda de políticas.
   Son las métricas para filtrar y graficar en Langfuse.
 - Si Langfuse falla, se loguea y el agente sigue: observar nunca rompe la app.
 """
@@ -55,7 +56,10 @@ class Observabilidad:
         scores: list[tuple[str, Any, str]] = [
             ("derivado", 1 if resultado.derivado else 0, "BOOLEAN"),
             ("errores_tools", resultado.errores_tools, "NUMERIC"),
+            ("rechazos_regla", resultado.rechazos_regla, "NUMERIC"),
         ]
+        if resultado.politica:
+            scores.append(("politica", resultado.politica, "CATEGORICAL"))
         if resultado.sin_texto:
             scores.append(("sin_texto", resultado.sin_texto, "CATEGORICAL"))
         if confirmacion is not None:

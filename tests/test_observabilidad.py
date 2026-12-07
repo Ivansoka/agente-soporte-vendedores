@@ -29,7 +29,7 @@ def scores(obs_cliente):
 def test_respuesta_normal_registra_derivado_y_errores():
     c = ClienteFalso()
     Observabilidad(c, HandlerFalso()).registrar(Respuesta("ok", errores_tools=1))
-    assert scores(c) == {"derivado": 0, "errores_tools": 1}
+    assert scores(c) == {"derivado": 0, "errores_tools": 1, "rechazos_regla": 0}
     assert all(s["trace_id"] == "tr-1" for s in c.scores)
 
 
@@ -38,7 +38,7 @@ def test_derivado_y_sin_texto():
     Observabilidad(c, HandlerFalso()).registrar(
         Respuesta("...", derivado=True, sin_texto="refusal")
     )
-    assert scores(c) == {"derivado": 1, "errores_tools": 0, "sin_texto": "refusal"}
+    assert scores(c) == {"derivado": 1, "errores_tools": 0, "rechazos_regla": 0, "sin_texto": "refusal"}
 
 
 def test_cancelacion_confirmada_y_rechazada():

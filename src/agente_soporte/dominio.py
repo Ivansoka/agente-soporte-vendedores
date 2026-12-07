@@ -51,6 +51,18 @@ class TransicionInvalida(ErrorDominio):
         self.estado = estado
 
 
+# Rechazos por REGLAS DE NEGOCIO: el agente funciona bien al rechazarlos (orden
+# ajena o inexistente, transición inválida, varias cancelaciones a la vez).
+# Los ToolMessage solo llevan texto: las métricas los reconocen por cómo
+# empieza el mensaje (un test verifica que los mensajes sigan así). Todo otro
+# error de tool cuenta como técnico (lado seguro: alerta de más, no esconde).
+PREFIJOS_RECHAZO_REGLA = ("No encontré la orden", "La orden ", "Se pidieron varias cancelaciones")
+
+
+def es_rechazo_de_regla(mensaje: str) -> bool:
+    return str(mensaje).startswith(PREFIJOS_RECHAZO_REGLA)
+
+
 class MarketplaceNoDisponible(ErrorDominio):
     """La API del marketplace siguió fallando después de los reintentos."""
 
