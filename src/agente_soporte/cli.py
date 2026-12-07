@@ -18,6 +18,7 @@ from collections.abc import Callable
 from dotenv import load_dotenv
 from rich.console import Console
 from rich.logging import RichHandler
+from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.table import Table
 
@@ -138,7 +139,8 @@ class CLI:
 
     def _mostrar_respuesta(self, r: Respuesta, segundos: float) -> None:
         estilo, titulo = ("yellow", "derivado") if r.derivado else ("green", "agente")
-        self.c.print(Panel(r.texto, title=titulo, border_style=estilo, title_align="left"))
+        # Los modelos responden en Markdown: se muestra con formato, no con asteriscos.
+        self.c.print(Panel(Markdown(r.texto), title=titulo, border_style=estilo, title_align="left"))
         partes = [f"⏱ {segundos:.1f} s"]
         if r.tokens.get("total_tokens"):
             partes.append(f"{r.tokens['total_tokens']:,} tokens".replace(",", "."))
