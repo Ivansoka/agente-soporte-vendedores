@@ -15,6 +15,23 @@ services:
       postgres:
         condition: service_healthy
 
+  # La misma app expuesta por HTTP (FastAPI). Docs: http://localhost:8000/docs
+  api:
+    build: .
+    command: ["python", "-m", "agente_soporte.api"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql://agente:agente@postgres:5432/agente
+    volumes:
+      - .:/app
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   postgres:
     image: postgres:17-alpine
     environment:

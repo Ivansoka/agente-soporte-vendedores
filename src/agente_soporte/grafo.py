@@ -243,13 +243,14 @@ class Agente:
         self._tags = tags or []  # p. ej. ["eval"]: Langfuse los muestra como tags de la traza
         self._max_vueltas = max_vueltas
 
-    def _config(self, seller_id: str, thread_id: str) -> dict:
+    def _config(self, seller_id: str, thread_id: str, callbacks: list | None = None) -> dict:
         return {
             # seller_id lo pone el sistema; las tools lo leen de acá.
             # La memoria se guarda por (vendedor, conversación): aunque alguien
             # adivine un thread_id ajeno, con su seller_id es otra clave.
             "configurable": {"thread_id": f"{seller_id}:{thread_id}", "seller_id": seller_id},
-            "callbacks": self._callbacks,
+            # Por turno si vienen (la API usa un handler de Langfuse por pedido).
+            "callbacks": self._callbacks if callbacks is None else callbacks,
             # Observabilidad: Langfuse agrupa las trazas por conversación y por
             # vendedor. Sin el handler de Langfuse estas claves no hacen nada.
             "run_name": "turno",
@@ -259,8 +260,10 @@ class Agente:
             "recursion_limit": 2 * self._max_vueltas + 6,
         }
 
-    def run_turn(self, seller_id: str, thread_id: str, mensaje: str) -> Resultado:
-        config = self._config(seller_id, thread_id)
+    def run_turn(
+        self, seller_id: str, thread_id: str, mensaje: str, callbacks: list | None = None
+    ) -> Resultado:
+        config = self._config(seller_id, thread_id, callbacks)
         pendiente = self._confirmacion_pendiente(config)
         if pendiente:
             # Hay una cancelación esperando s/n: no se mezcla con otro mensaje.
@@ -275,9 +278,15 @@ class Agente:
         ) if mensajes else []
         return self._ejecutar({"messages": [*cierres, HumanMessage(mensaje)]}, config)
 
-    def resume(self, seller_id: str, thread_id: str, respuesta: str) -> Resultado:
-        config = self._config(seller_id, thread_id)
+    def resume(
+        self, seller_id: str, thread_id: str, respuesta: str, callbacks: list | None = None
+    ) -> Resultado:
+        config = self._config(seller_id, thread_id, callbacks)
         return self._ejecutar(Command(resume=respuesta), config)
+
+    def confirmacion_pendiente(self, seller_id: str, thread_id: str) -> ConfirmacionPendiente | None:
+        """¿Hay una cancelación esperando s/n en esta conversación?"""
+        return self._confirmacion_pendiente(self._config(seller_id, thread_id))
 
     def _confirmacion_pendiente(self, config: dict) -> ConfirmacionPendiente | None:
         estado = self.grafo.get_state(config)

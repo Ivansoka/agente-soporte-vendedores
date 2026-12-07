@@ -48,12 +48,38 @@ Requisitos: **Docker** (con Docker Compose). Nada más: Python y las dependencia
    docker compose run --rm agente agente-soporte --thread 0b54685c
    ```
 
-3. **Tests** (modelo falso, sin claves; los de persistencia usan el Postgres de Compose)
+3. **Usar el agente por HTTP (API)**
+
+   Cada vendedor se autentica con su API key; el `seller_id` sale de la clave, nunca del body. Generar una clave y agregar la línea que imprime a `API_KEYS` en el `.env`:
+   ```bash
+   docker compose run --rm agente python -m agente_soporte.api clave S-100
+   docker compose up api          # http://localhost:8000/docs
+   ```
+   ```bash
+   H="Authorization: Bearer <clave>"
+   curl -X POST -H "$H" localhost:8000/conversaciones                      # → {"thread_id": "..."}
+   curl -X POST -H "$H" -H "Content-Type: application/json" \
+        localhost:8000/conversaciones/<thread_id>/mensajes -d '{"texto": "Cancelá la 1044"}'
+   # → {"tipo": "confirmacion", "orden": {...}, "motivo": "..."}
+   curl -X POST -H "$H" -H "Content-Type: application/json" \
+        localhost:8000/conversaciones/<thread_id>/confirmacion -d '{"confirmar": false}'
+   ```
+
+   | Endpoint | Qué hace |
+   |---|---|
+   | `POST /conversaciones` | Crea una conversación |
+   | `POST /conversaciones/{id}/mensajes` | Manda un mensaje: `tipo` = `respuesta` o `confirmacion` |
+   | `POST /conversaciones/{id}/confirmacion` | Confirma o rechaza la cancelación pendiente (409 si no hay ninguna) |
+   | `GET /health` | Sin auth |
+
+   La confirmación es un endpoint aparte: un mensaje de texto ("sí") nunca confirma una cancelación. Errores: 401 sin clave válida, 409 si la conversación ya está procesando otro mensaje, 422 datos inválidos, 429 si el vendedor superó el límite de pedidos (`Retry-After`), 503 si el modelo o un servicio no responde.
+
+4. **Tests** (modelo falso, sin claves; los de persistencia usan el Postgres de Compose)
    ```bash
    docker compose run --rm agente pytest
    ```
 
-4. **Evals** (LLM real, ~1–2 min)
+5. **Evals** (LLM real, ~1–2 min)
    ```bash
    docker compose run --rm agente python -m evals.correr              # todos
    docker compose run --rm agente python -m evals.correr orden_ajena  # uno
@@ -112,6 +138,7 @@ src/agente_soporte/
   modelos.py         fábrica multi-proveedor (Claude o Gemini según MODEL), embeddings y precios
   observabilidad.py  Langfuse: sesión, usuario y scores por turno
   persistencia.py    memoria de conversaciones: Postgres si hay DATABASE_URL, si no en memoria
+  api.py             adaptador de entrada HTTP (FastAPI, API key por vendedor)
   cli.py             interfaz de terminal (rich)
 evals/               casos con el LLM real y su runner
 tests/               tests con modelo falso
@@ -130,6 +157,8 @@ data/politicas.json    6 políticas del marketplace
 | Una cancelación por paso | Guarda en `cancelar_orden` | Vale con cualquier proveedor |
 | Un vendedor no abre conversaciones ajenas | La memoria se guarda por `seller_id:thread_id` | Adivinar un ID no alcanza |
 | Un error inesperado no rompe la conversación | `run_turn` cierra los pedidos de tool que quedaron sin respuesta | Si no, la API rechaza el historial en cada turno siguiente |
+| Un turno a la vez por conversación (API) | `TurnosEnCurso`: el segundo mensaje recibe 409 | Dos turnos juntos competirían por el historial y la confirmación |
+| Un vendedor no agota la cuota del LLM | Rate limit por vendedor, ventana deslizante (429) | Un cliente con un bug o una clave filtrada no consume todo |
 | Sin loops infinitos | Arista `decidir` → `derivar` | Salida prolija, no excepción |
 | Dos cancelaciones a la vez no se pisan | Transacción con `SELECT … FOR UPDATE` | La segunda espera y ve la orden ya cancelada |
 | El LLM caído no corta el turno | Respaldos en orden (`with_fallbacks`), pocos reintentos y tope de 60 s | Ante un 503 responde otro modelo y la CLI lo avisa |
@@ -174,6 +203,7 @@ Detalle completo en [`diseno.md`](diseno.md).
 8. **RAG con embeddings y umbral calibrado** en vez de búsqueda por palabras: entiende el significado, y bajo el umbral el agente dice que no sabe en lugar de inventar.
 9. **Postgres para datos y memoria**: el marketplace es un segundo adaptador del mismo puerto (los mismos tests de contrato pasan contra los dos) y las conversaciones se guardan por `seller_id:thread_id`, así un vendedor no puede abrir la de otro. Sin `DATABASE_URL`, todo en memoria.
 10. **Métricas calculadas en código**, con períodos fijos: el modelo explica números exactos, no los calcula.
+11. **API con FastAPI como segundo adaptador de entrada**: misma interfaz `run_turn` / `resume` que la CLI. API key por vendedor (se guarda solo el hash) y confirmación en un endpoint aparte.
 
 ## Supuestos y límites
 
@@ -182,7 +212,8 @@ Detalle completo en [`diseno.md`](diseno.md).
 - Los **evals** usan siempre el marketplace simulado: cada caso necesita arrancar con datos limpios.
 - **Postgres guarda los cambios entre ejecuciones:** una cancelación confirmada queda hecha. Para volver a los datos de ejemplo: `python -m agente_soporte.seed`.
 - Las **métricas** se calculan en UTC: para un vendedor de Argentina, "este mes" cambia a las 21 h del último día.
-- El `seller_id` lo da la CLI; en producción saldría del token de sesión.
+- El `seller_id` lo da la CLI (`--seller`) o la API key. Las claves viven en el `.env` (hash); en producción, en una tabla o en un proveedor de identidad (OAuth/JWT).
+- **API, límites conocidos:** el turno único por conversación y el rate limit (20 pedidos/min por vendedor, `RATE_LIMIT_POR_MINUTO`) viven en la memoria del proceso: alcanzan con una instancia; con varias réplicas irían a Redis o a un lock de Postgres. HTTPS va en el proxy de adelante.
 - Las políticas son de ejemplo y viven en un JSON; si se agregan o cambian, el índice se recalcula al reiniciar la app.
 
 ## Hacia producción
@@ -191,4 +222,4 @@ Detalle completo en [`diseno.md`](diseno.md).
 2. **Respaldo en otro proveedor** (hoy los respaldos son de Gemini y una saturación del plan gratis puede afectarlos a todos) y circuit breaker para no insistir con un modelo caído.
 3. **Evals en CI** con varias corridas por caso y un LLM juez para tono y calidad de las sugerencias.
 4. **Políticas en pgvector** (con el mismo Postgres), re-indexado cuando cambian y chunking por secciones si los documentos crecen.
-5. **Interfaz web o API** (FastAPI) en lugar de la CLI; el contrato `run_turn` / `resume` ya lo permite.
+5. **API con varias réplicas:** lock por conversación y rate limit en Redis (hoy en memoria), claves en tabla con rotación y respuestas en streaming.

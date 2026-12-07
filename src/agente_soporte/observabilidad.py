@@ -38,8 +38,18 @@ class Observabilidad:
     def callbacks(self) -> list:
         return [self._handler]
 
-    def registrar(self, resultado: Respuesta, confirmacion: str | None = None) -> None:
-        trace_id = self._handler.last_trace_id  # la traza del turno que terminó
+    def nuevo_handler(self) -> Any:
+        """Un handler por pedido (API): con pedidos simultáneos, el compartido
+        tendría en last_trace_id la traza de otro pedido."""
+        from langfuse.langchain import CallbackHandler
+
+        return CallbackHandler()
+
+    def registrar(
+        self, resultado: Respuesta, confirmacion: str | None = None, handler: Any = None
+    ) -> None:
+        # La traza del turno que terminó: la del handler del pedido, o la del compartido.
+        trace_id = (handler or self._handler).last_trace_id
         if not trace_id:
             return
         scores: list[tuple[str, Any, str]] = [

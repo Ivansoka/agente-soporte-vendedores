@@ -30,7 +30,7 @@ Supuesto base: marketplace tipo MELI. El `seller_id` lo inyecta el sistema desde
 - Feedback del vendedor ("¿te sirvió? s/n") como score en Langfuse.
 
 ### Extras post-freeze (en orden)
-1. FastAPI con auth token→seller_id.
+1. ~~FastAPI con auth token→seller_id~~ HECHO el 7/12 (decisión 14).
 2. Postgres: ~~checkpointer~~ y ~~adaptador de datos~~ HECHOS el 7/12 (decisiones 10 y 11) → (vectores solo en la slide).
 3. ~~Tool `metricas_ventas(periodo)`~~ HECHO el 7/12 (decisión 13).
 4. ~~Tools en paralelo solo para lectura~~ → HECHO el 7/12 (ver decisión 7). En producción: límite de concurrencia para no pegarle al rate limit.
@@ -189,3 +189,15 @@ Determinística, en código. `recursion_limit` de LangGraph queda como red de se
    - Producción: con volumen, métricas pre-agregadas (tabla o vista materializada por vendedor y día) en vez de traer las órdenes y calcular en Python. El puerto no cambia.
    - Eval `metricas_mes`: la facturación del mes tiene que ser exactamente 347.996 (válido durante diciembre de 2026, porque depende de la fecha).
    - Límite: los períodos se calculan en UTC. Para un vendedor de Argentina (UTC−3), "este mes" cambia a las 21 h del último día. En producción, el rango se calcula en la zona horaria del vendedor.
+14. API HTTP (FastAPI)
+   - Decisión (7/12): `api.py`, segundo adaptador de entrada al lado de la CLI; solo usa el contrato `run_turn` / `resume` / `confirmacion_pendiente`. Servicio `api` en Compose (puerto 8000), mismo Postgres.
+   - Auth: API key por vendedor en `Authorization: Bearer`. El `seller_id` sale de la clave, nunca del body ni de la URL (test: un `seller_id` en el body se ignora). `API_KEYS` guarda `seller:sha256(clave)`, no la clave; `python -m agente_soporte.api clave S-100` genera una. Elegida sobre JWT: menos piezas para el challenge; JWT/OAuth queda para producción.
+   - Confirmación en un endpoint aparte (`POST /conversaciones/{id}/confirmacion {confirmar: bool}`): un texto como "sí" nunca confirma una acción irreversible (test). 409 si no hay nada pendiente; otro vendedor con el mismo `thread_id` también recibe 409 (la memoria es por `seller_id:thread_id`).
+   - Errores: 401 sin clave válida, 422 validación (texto vacío, `thread_id` inválido), 503 si el modelo o un servicio falla; el servidor sigue.
+   - Concurrencia (agregado el mismo 7/12):
+     - **Langfuse:** un `CallbackHandler` nuevo por pedido (`Observabilidad.nuevo_handler`, `run_turn(..., callbacks=)`). Con el compartido, `last_trace_id` podía ser la traza de otro pedido en curso y el score iba a la traza equivocada. La CLI sigue con el compartido (un solo usuario).
+     - **Un turno a la vez por conversación:** el segundo mensaje recibe 409 al instante, no espera (un turno tarda 10–50 s). Dos turnos juntos competirían por el mismo historial y la misma confirmación.
+     - **Rate limit por vendedor:** ventana deslizante de 60 s, 20 pedidos por defecto (`RATE_LIMIT_POR_MINUTO`), 429 con `Retry-After`. Cuenta mensajes y confirmaciones (los que llaman al LLM).
+     - Límite: los dos últimos viven en memoria; con varias réplicas, Redis o `pg_try_advisory_lock`. HTTPS en el proxy.
+     - Probado con el servidor real: B a la misma conversación → 409 mientras A respondía; cuarto pedido con tope 3 → 429 `Retry-After: 53`. Tests: trazas distintas por pedido, 409 y liberación, otra conversación no espera, 429 por vendedor y ventana.
+   - Probado con Gemini + Postgres por curl: 401, confirmación, `confirmar=false` deja la orden igual, segunda confirmación → 409. 9 tests con `TestClient`.
