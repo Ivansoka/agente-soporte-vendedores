@@ -67,3 +67,26 @@ def test_options_inside_placeholders_are_not_claims():
     claimed = "Sí, tenemos stock en gris. [completar: plazo de entrega]"
     assert "tenemos stock" not in outside_placeholders(offered).lower()
     assert "tenemos stock" in outside_placeholders(claimed).lower()
+
+
+# ---------- Stream mode (the web chat path) ----------
+
+def test_stream_mode_runs_the_same_case_and_checks_the_events():
+    import asyncio
+
+    from evals.run import arun_case
+
+    r = asyncio.run(arun_case(case("cancel_confirmed"), factory(
+        calls("cancelar_orden", order_id="1043", motivo="arrepentido"), replies("Cancelada."),
+    )))
+    assert r.ok, r.checks
+    assert ("one tool event per tool used", True) in r.checks
+
+
+def test_stream_mode_reports_a_model_error():
+    import asyncio
+
+    from evals.run import arun_case
+
+    r = asyncio.run(arun_case(case("order_lookup"), factory()))
+    assert r.error and not r.ok
