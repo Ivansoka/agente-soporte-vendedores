@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Protocol
 
-from support_agent.domain import Order, PolicyMatch, Question
+from support_agent.domain import Order, OrderStatus, PolicyMatch, Question
 
 
 class MarketplaceClient(Protocol):
@@ -27,6 +27,12 @@ class MarketplaceClient(Protocol):
     ) -> Order:
         """`idempotency_key`: the same key repeated returns the same result
         without cancelling again (retries after a timeout)."""
+        ...
+
+    def list_orders(
+        self, seller_id: str, status: OrderStatus | None = None, limit: int = 10
+    ) -> list[Order]:
+        """Seller's orders, newest first; optionally only one status."""
         ...
 
     def pending_questions(self, seller_id: str, limit: int = 5) -> list[Question]: ...

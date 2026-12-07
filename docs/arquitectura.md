@@ -51,6 +51,7 @@ data/policies.json     6 políticas del marketplace
 | Una cancelación por paso | Guarda en `cancelar_orden` | Vale con cualquier proveedor |
 | Un vendedor no abre conversaciones ajenas | La memoria se guarda por `seller_id:thread_id` | Adivinar un ID no alcanza |
 | Un error inesperado no rompe la conversación | `run_turn` cierra los pedidos de tool que quedaron sin respuesta | Si no, la API rechaza el historial en cada turno siguiente |
+| Muchos turnos a la vez sin un hilo por turno (API) | Endpoints `async def` + `ainvoke` + `AsyncPostgresSaver`; las tools sync corren en un hilo aparte | Un turno es casi todo espera al LLM: el event loop atiende a otros mientras tanto |
 | Un turno a la vez por conversación (API) | `TurnsInProgress`: el segundo mensaje recibe 409 | Dos turnos juntos competirían por el historial y la confirmación |
 | Un vendedor no agota la cuota del LLM | Rate limit por vendedor, ventana deslizante (429) | Un cliente con un bug o una clave filtrada no consume todo |
 | Sin loops infinitos | Arista `route` → `escalate` | Salida prolija, no excepción |

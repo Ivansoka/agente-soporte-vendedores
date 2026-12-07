@@ -177,6 +177,17 @@ class SimulatedMarketplace:
             lambda: self._cancel(seller_id, order_id, reason, idempotency_key),
         )
 
+    def list_orders(
+        self, seller_id: str, status: OrderStatus | None = None, limit: int = 10
+    ) -> list[Order]:
+        def op() -> list[Order]:
+            self._network_before()
+            own = [o for o in self._orders.values() if o.seller_id == seller_id
+                   and (status is None or o.status == status)]
+            return sorted(own, key=lambda o: o.created_at, reverse=True)[:limit]
+
+        return self._call("list_orders", op)
+
     def pending_questions(self, seller_id: str, limit: int = 5) -> list[Question]:
         def op() -> list[Question]:
             self._network_before()

@@ -60,11 +60,42 @@ def test_tool_names_and_arguments_stay_in_spanish_for_the_llm(mp):
                for t in create_tools(mp)}
     assert schemas == {
         "consultar_orden": {"order_id"},
+        "listar_ordenes": {"estado"},
         "preguntas_pendientes": {"limit"},
         "cancelar_orden": {"order_id", "motivo"},
         "metricas_ventas": {"periodo"},
     }
     assert all(t.description.strip() for t in create_tools(mp))
+
+
+# ---------- listar_ordenes ----------
+
+def test_list_orders_newest_first_only_own(mp):
+    data = json.loads(last_tool_message(call(build(mp), "listar_ordenes", {})[0]).content)
+    assert [o["order_id"] for o in data["ordenes"]] == ["1044", "1048", "1043", "1049", "1045", "1047", "1046"]
+    assert data["filtro"] == "todas" and data["hay_mas"] is False
+    assert "cancelable" in data["ordenes"][0]  # same summary as consultar_orden
+
+
+def test_list_orders_by_status(mp):
+    data = json.loads(last_tool_message(call(build(mp), "listar_ordenes", {"estado": "paid"})[0]).content)
+    assert [o["order_id"] for o in data["ordenes"]] == ["1048", "1043"]
+
+
+def test_list_orders_caps_and_says_there_are_more(mp):
+    from support_agent.tools import LIST_LIMIT
+
+    class Many:
+        def list_orders(self, seller_id, status=None, limit=10):
+            return [mp.get_order("S-100", "1043")] * limit  # always fills the page
+
+    data = json.loads(last_tool_message(call(build(Many()), "listar_ordenes", {})[0]).content)
+    assert len(data["ordenes"]) == LIST_LIMIT and data["hay_mas"] is True
+
+
+def test_list_orders_rejects_an_invented_status(mp):
+    res, _ = call(build(mp), "listar_ordenes", {"estado": "perdida"})
+    assert last_tool_message(res).status == "error"
 
 
 # ---------- consultar_orden ----------

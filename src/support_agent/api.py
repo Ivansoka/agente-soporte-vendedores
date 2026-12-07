@@ -6,6 +6,11 @@ to the agent contract (run_turn / resume / pending_confirmation).
 - Keys aren't stored: API_KEYS holds "seller:sha256(key)".
 - Confirming a cancellation is a separate endpoint: a text message never
   confirms an irreversible action by mistake.
+- Async: endpoints are `async def` and the agent runs with ainvoke over an
+  async Postgres pool. While a turn waits for the LLM (seconds), the event
+  loop serves other requests: one process holds hundreds of turns at once
+  instead of one thread per turn (~40). The tools stay sync: LangChain runs
+  them in a thread, so they never block the loop.
 - Concurrency: one Langfuse handler per request; a single turn at a time per
   conversation (the second one gets 409); rate limit per seller (429).
   The last two live in memory: enough for ONE instance. With several
@@ -27,7 +32,7 @@ import threading
 import time
 import uuid
 from collections import defaultdict, deque
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path as FilePath
 from typing import Any, Literal
@@ -165,20 +170,28 @@ def create_app(
     clock: Callable[[], float] = time.monotonic,
     checks: dict[str, Callable[[], None]] | None = None,
     on_startup: list[Callable[[], None]] | None = None,
+    open_resources: list[Callable[[], Awaitable[None]]] | None = None,
+    close_resources: list[Callable[[], Awaitable[None]]] | None = None,
 ) -> FastAPI:
     """The pieces come in as parameters: tests pass an agent with a fake model.
     `checks`: dependencies /health verifies (name → function that fails if it's down).
-    `on_startup`: warm-up tasks; they run in a thread, without delaying startup."""
+    `on_startup`: warm-up tasks; they run in a thread, without delaying startup.
+    `open_resources` / `close_resources`: async resources (the Postgres pool of
+    the memory), opened before serving and closed on shutdown."""
     in_progress = TurnsInProgress()
     limiter = SellerRateLimiter(rate_limit_per_minute, clock)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        for open_ in open_resources or []:
+            await open_()
         for task in on_startup or []:
             threading.Thread(target=task, daemon=True).start()
         yield
         if observer is not None and hasattr(observer, "close"):
             observer.close()  # send pending traces to Langfuse
+        for close in close_resources or []:
+            await close()
 
     app = FastAPI(title="Agente de soporte para vendedores", lifespan=lifespan)
     bearer = HTTPBearer(auto_error=False)
@@ -190,8 +203,8 @@ def create_app(
                                 headers={"WWW-Authenticate": "Bearer"})
         return seller
 
-    def turn(
-        seller: str, thread_id: str, fn: Callable[[list | None], TurnResult],
+    async def turn(
+        seller: str, thread_id: str, fn: Callable[[list | None], Awaitable[TurnResult]],
         confirmation: str | None = None,
     ) -> TurnOut:
         # The request's own handler: the score goes to ITS trace even with others in progress.
@@ -203,7 +216,7 @@ def create_app(
                 wait = limiter.register(seller)
                 if wait is not None:
                     raise RateLimited(wait)
-                r = fn([handler] if handler is not None else None)
+                r = await fn([handler] if handler is not None else None)
         except ConversationBusy:
             raise HTTPException(409, "Esta conversación ya está procesando otro mensaje. "
                                      "Esperá la respuesta.") from None
@@ -229,6 +242,8 @@ def create_app(
 
     @app.get("/health")
     def health() -> JSONResponse:
+        # Plain `def` on purpose: the ping uses the sync pool, and FastAPI runs
+        # `def` endpoints in a thread, so it never blocks the event loop.
         # Checks the dependencies, not just that the process answers: with the
         # database down, the API can't serve and has to say so (503).
         status = {}
@@ -243,26 +258,26 @@ def create_app(
         return JSONResponse({"ok": ok, **status}, status_code=200 if ok else 503)
 
     @app.post("/conversations", status_code=201)
-    def new_conversation(seller: str = Depends(current_seller)) -> Conversation:
+    async def new_conversation(seller: str = Depends(current_seller)) -> Conversation:
         return Conversation(thread_id=uuid.uuid4().hex[:8])
 
     @app.post("/conversations/{thread_id}/messages")
-    def message(body: MessageIn, thread_id: str = ThreadId,
-                seller: str = Depends(current_seller)) -> TurnOut:
-        # If a cancellation is waiting, run_turn returns it again:
+    async def message(body: MessageIn, thread_id: str = ThreadId,
+                      seller: str = Depends(current_seller)) -> TurnOut:
+        # If a cancellation is waiting, arun_turn returns it again:
         # it has to be answered first at /confirmation.
-        return turn(seller, thread_id,
-                    lambda cb: agent.run_turn(seller, thread_id, body.text, callbacks=cb))
+        return await turn(seller, thread_id,
+                          lambda cb: agent.arun_turn(seller, thread_id, body.text, callbacks=cb))
 
     @app.post("/conversations/{thread_id}/confirmation")
-    def confirmation(body: ConfirmationIn, thread_id: str = ThreadId,
-                     seller: str = Depends(current_seller)) -> TurnOut:
-        if agent.pending_confirmation(seller, thread_id) is None:
+    async def confirmation(body: ConfirmationIn, thread_id: str = ThreadId,
+                           seller: str = Depends(current_seller)) -> TurnOut:
+        if await agent.apending_confirmation(seller, thread_id) is None:
             raise HTTPException(409, "No hay ninguna cancelación esperando confirmación.")
         answer = "s" if body.confirm else "n"
-        return turn(seller, thread_id,
-                    lambda cb: agent.resume(seller, thread_id, answer, callbacks=cb),
-                    answer)
+        return await turn(seller, thread_id,
+                          lambda cb: agent.aresume(seller, thread_id, answer, callbacks=cb),
+                          answer)
 
     return app
 
@@ -273,7 +288,7 @@ def app_from_env() -> FastAPI:
 
     from support_agent.graph import create_agent
     from support_agent.observability import Observability
-    from support_agent.persistence import postgres_pool
+    from support_agent.persistence import create_async_memory, postgres_pool
 
     load_dotenv()
     logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(levelname)s %(name)s: %(message)s")
@@ -285,14 +300,18 @@ def app_from_env() -> FastAPI:
         )
 
     obs = Observability.from_env()
-    agent = create_agent(callbacks=[])  # the Langfuse handler goes per request
+    memory = create_async_memory()  # conversations: async pool, opened at startup
+    # The Langfuse handler goes per request.
+    agent = create_agent(callbacks=[], checkpointer=memory.saver)
     pool = postgres_pool()  # the same pool as the agent (cached by URL)
     checks = {"postgres": lambda: _ping(pool)} if pool is not None else {}
     return create_app(agent, keys, obs,
                       rate_limit_per_minute=int(os.getenv("RATE_LIMIT_PER_MINUTE", "20")),
                       checks=checks,
                       # The first policy question doesn't pay for computing the index.
-                      on_startup=[agent.policies.warm_up] if agent.policies else [])
+                      on_startup=[agent.policies.warm_up] if agent.policies else [],
+                      open_resources=[memory.open] if memory.open else [],
+                      close_resources=[memory.close] if memory.close else [])
 
 
 def _ping(pool) -> None:

@@ -1,6 +1,8 @@
 """HTTP API end to end with the fake model."""
 
+import asyncio
 import threading
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -154,14 +156,15 @@ def test_each_request_records_on_its_own_trace():
 
 
 class SlowAgent:
-    """run_turn stays blocked until the test releases it."""
+    """arun_turn stays waiting until the test releases it (without blocking
+    the event loop: the wait goes to a thread)."""
 
     def __init__(self):
         self.inside, self.release = threading.Event(), threading.Event()
 
-    def run_turn(self, seller, thread, text, callbacks=None):
+    async def arun_turn(self, seller, thread, text, callbacks=None):
         self.inside.set()
-        self.release.wait(5)
+        await asyncio.to_thread(self.release.wait, 5)
         return Reply(text="listo")
 
 
@@ -197,7 +200,7 @@ def test_another_conversation_does_not_wait():
 
 def test_rate_limit_per_seller():
     class FastAgent:
-        def run_turn(self, *a, callbacks=None):
+        async def arun_turn(self, *a, callbacks=None):
             return Reply(text="ok")
 
     now = [1000.0]
@@ -257,3 +260,38 @@ def test_startup_tasks_run_on_start():
     app = create_app(object(), {}, on_startup=[ready.set])
     with TestClient(app):  # triggers the lifespan
         assert ready.wait(2)
+
+
+def test_async_one_process_serves_many_turns_at_once():
+    """The point of async: 20 turns that each wait 0.5 s for the "LLM" take
+    ~0.5 s in total, not 10 s. Without threads: everything on one event loop."""
+    import httpx
+
+    class LLMThatTakes:
+        def __init__(self):
+            self.inside = self.max_inside = 0
+
+        async def arun_turn(self, seller, thread, text, callbacks=None):
+            self.inside += 1
+            self.max_inside = max(self.max_inside, self.inside)
+            await asyncio.sleep(0.5)  # waiting for the model: the loop serves others
+            self.inside -= 1
+            return Reply(text=f"ok {thread}")
+
+    agent = LLMThatTakes()
+    app = create_app(agent, {hash_key("key-100"): "S-100"}, rate_limit_per_minute=100)
+
+    async def twenty_at_once():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://api") as c:
+            return await asyncio.gather(*[
+                c.post(f"/conversations/t{i}/messages", json={"text": "hola"}, headers=S100)
+                for i in range(20)
+            ])
+
+    start = time.perf_counter()
+    responses = asyncio.run(twenty_at_once())
+    elapsed = time.perf_counter() - start
+    assert [r.status_code for r in responses] == [200] * 20
+    assert agent.max_inside == 20  # all 20 were waiting at the same time
+    assert elapsed < 2  # one after the other it would be 10 s

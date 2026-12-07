@@ -165,6 +165,22 @@ class MarketplacePostgres:
             return prioritize_questions([_question(r) for r in rows])[:limit]
         return self._call("pending_questions", op)
 
+    def list_orders(
+        self, seller_id: str, status: OrderStatus | None = None, limit: int = 10
+    ) -> list[Order]:
+        def op() -> list[Order]:
+            simulated_network(self._faults, self._sleep)
+            # Uses the (seller_id, created_at) index; the status filter is optional.
+            with self._pool.connection() as conn:
+                rows = conn.execute(
+                    f"SELECT * FROM {self._s}.orders WHERE seller_id = %s "
+                    "AND (%s::text IS NULL OR status = %s) "
+                    "ORDER BY created_at DESC LIMIT %s",
+                    (seller_id, status and status.value, status and status.value, limit),
+                ).fetchall()
+            return [_order(r) for r in rows]
+        return self._call("list_orders", op)
+
     def orders_in_period(self, seller_id: str, start: datetime, end: datetime) -> list[Order]:
         def op() -> list[Order]:
             simulated_network(self._faults, self._sleep)

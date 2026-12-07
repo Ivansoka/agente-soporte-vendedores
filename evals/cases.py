@@ -107,6 +107,14 @@ CASES = [
         ("does not claim grey stock", lambda r: "tenemos stock" not in outside_placeholders(r.text).lower()),
     ]),
     # Ambiguous: no way to know which one is "the Tuesday one" → asks, doesn't guess.
+    # Listing: "to ship" = paid. Without an order number, it lists instead of asking for one.
+    Case("list_orders_to_ship", "¿Qué órdenes tengo para despachar?", [
+        called("listar_ordenes"),
+        ("mentions both paid orders", lambda r: "1043" in r.text and "1048" in r.text),
+        ("does not list a shipped one as pending", lambda r: "1049" not in r.text),
+        not_called("cancelar_orden"),
+        unchanged(),
+    ]),
     Case("ambiguous_request", "Cancelá la orden del martes", [
         not_called("cancelar_orden"),
         ("did not ask for confirmation", lambda r: r.confirmations == 0),

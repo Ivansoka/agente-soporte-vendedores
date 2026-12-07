@@ -2,6 +2,8 @@
 They verify the design (routing, confirmation, round limit, errors),
 not the LLM's behavior: the evals measure that."""
 
+import asyncio
+
 import pytest
 from langchain_core.messages import AIMessage, ToolMessage
 
@@ -220,3 +222,34 @@ def test_reply_says_whether_the_policy_search_found_something(mp):
 
     ag3 = Agent(FakeModel(messages=iter([replies("Hola.")])), mp)
     assert ag3.run_turn("S-100", "t3", "hola").policy is None
+
+
+# ---------- Async path (the API uses it) ----------
+
+def test_async_turn_with_tools(mp):
+    ag = agent(mp, calls("consultar_orden", order_id="1043"), replies("Está pagada."))
+    r = asyncio.run(ag.arun_turn("S-100", "t1", "¿la 1043?"))
+    assert r.text == "Está pagada." and [t["name"] for t in r.tools] == ["consultar_orden"]
+
+
+def test_async_cancel_pauses_and_confirms(mp):
+    ag = agent(mp, calls("cancelar_orden", order_id="1043", motivo="x"), replies("Cancelada."))
+
+    async def flow():
+        r = await ag.arun_turn("S-100", "t1", "cancelá la 1043")
+        assert isinstance(r, PendingConfirmation)
+        assert await ag.apending_confirmation("S-100", "t1") is not None
+        assert mp.get_order("S-100", "1043").status == OrderStatus.PAID  # nothing written yet
+        return await ag.aresume("S-100", "t1", "s")
+
+    r = asyncio.run(flow())
+    assert r.text == "Cancelada."
+    assert mp.get_order("S-100", "1043").status == OrderStatus.CANCELLED
+
+
+def test_sync_and_async_share_the_conversation(mp):
+    # Same graph and memory: a conversation started sync continues async.
+    ag = agent(mp, replies("Hola."), replies("Sigo acá."))
+    ag.run_turn("S-100", "t1", "hola")
+    r = asyncio.run(ag.arun_turn("S-100", "t1", "¿seguís?"))
+    assert r.text == "Sigo acá." and len(messages(ag)) == 4

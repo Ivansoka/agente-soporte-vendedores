@@ -101,6 +101,14 @@ def test_questions_respect_the_limit(client):
     assert len(mp.pending_questions("S-100", limit=2)) == 2
 
 
+def test_list_orders_newest_first_with_status_and_limit(client):
+    mp, _ = client()
+    assert [o.id for o in mp.list_orders("S-100")] == ["1044", "1048", "1043", "1049", "1045", "1047", "1046"]
+    assert [o.id for o in mp.list_orders("S-100", OrderStatus.SHIPPED)] == ["1049", "1045"]
+    assert [o.id for o in mp.list_orders("S-100", limit=2)] == ["1044", "1048"]
+    assert {o.seller_id for o in mp.list_orders("S-200")} == {"S-200"}  # isolation
+
+
 def test_orders_in_period_filters_seller_and_dates(client):
     mp, _ = client()
     december = (datetime(2026, 12, 1, tzinfo=timezone.utc), datetime(2027, 1, 1, tzinfo=timezone.utc))

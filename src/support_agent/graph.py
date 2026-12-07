@@ -19,6 +19,7 @@ from typing import Annotated, Any, Literal, TypedDict
 
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.language_models import BaseChatModel
+from langchain_core.runnables import RunnableLambda
 from langchain_core.messages import (
     AIMessage,
     AnyMessage,
@@ -63,7 +64,8 @@ compatibilidad ni plazos del producto: no tenés esa información. Donde haga \
 falta un dato, dejá un marcador para que lo complete el vendedor, por ejemplo \
 [completar: duración de la batería]. Nunca prometas algo en nombre del vendedor.
 - Si falta un dato o el pedido es ambiguo (por ejemplo, "la orden del martes"), \
-preguntá antes de actuar.
+preguntá antes de actuar. Podés usar listar_ordenes para mostrar las posibles, \
+pero el número lo elige el vendedor: nunca cancelés una orden que él no nombró.
 - Métricas ("¿cuánto vendí?", "¿qué se vende más?"): usá metricas_ventas y \
 contestá con sus números tal cual, aclarando el período. Nunca sumes, promedies \
 ni estimes vos. Si piden un período que no está (por ejemplo, "este año"), \
@@ -199,12 +201,16 @@ def build_graph(
         # in order, with the same tools. The graph knows nothing about providers.
         model_with_tools = model_with_tools.with_fallbacks([f.bind_tools(tools) for f in fallbacks])
 
+    # The system prompt isn't stored in the state: it's prepended on every
+    # call, so it can change without migrating conversations.
     def llm(state: State) -> dict:
-        # The system prompt isn't stored in the state: it's prepended on every
-        # call, so it can change without migrating conversations.
-        reply = model_with_tools.invoke(
-            [SystemMessage(SYSTEM_PROMPT), *state["messages"]]
-        )
+        reply = model_with_tools.invoke([SystemMessage(SYSTEM_PROMPT), *state["messages"]])
+        return {"messages": [reply]}
+
+    async def allm(state: State) -> dict:
+        # Same node for ainvoke (API): while it waits for the model, the event
+        # loop serves other requests instead of holding a thread.
+        reply = await model_with_tools.ainvoke([SystemMessage(SYSTEM_PROMPT), *state["messages"]])
         return {"messages": [reply]}
 
     def route(state: State) -> Literal["tools", "escalate", "__end__"]:
@@ -226,7 +232,7 @@ def build_graph(
         return {"messages": [*closings, notice]}
 
     g = StateGraph(State)
-    g.add_node("llm", llm)
+    g.add_node("llm", RunnableLambda(llm, afunc=allm, name="llm"))
     g.add_node("tools", ToolNode(tools))
     g.add_node("escalate", escalate)
     g.add_edge(START, "llm")
@@ -275,23 +281,22 @@ class Agent:
             "recursion_limit": 2 * self._max_rounds + 6,
         }
 
+    # Two ways to run the same graph: sync (CLI, evals) and async (API).
+    # Both share the preparation and how the result is read.
+
     def run_turn(
         self, seller_id: str, thread_id: str, message: str, callbacks: list | None = None
     ) -> TurnResult:
         config = self._config(seller_id, thread_id, callbacks)
-        pending = self._pending_confirmation(config)
-        if pending:
-            # A cancellation is waiting for y/n: it isn't mixed with another message.
-            return pending
-        # If the previous turn was cut by an unexpected error in a tool, the
-        # history ended in a tool request without a response: it's closed here,
-        # so the conversation continues instead of failing forever.
-        state = self.graph.get_state(config)
-        messages = state.values.get("messages", []) if state.values else []
-        closings = close_tool_calls(
-            messages[-1], "No ejecutada: el turno anterior se interrumpió por un error."
-        ) if messages else []
-        return self._execute({"messages": [*closings, HumanMessage(message)]}, config)
+        pending, graph_input = self._prepare(self.graph.get_state(config), message)
+        return pending or self._execute(graph_input, config)
+
+    async def arun_turn(
+        self, seller_id: str, thread_id: str, message: str, callbacks: list | None = None
+    ) -> TurnResult:
+        config = self._config(seller_id, thread_id, callbacks)
+        pending, graph_input = self._prepare(await self.graph.aget_state(config), message)
+        return pending or await self._aexecute(graph_input, config)
 
     def resume(
         self, seller_id: str, thread_id: str, answer: str, callbacks: list | None = None
@@ -299,58 +304,95 @@ class Agent:
         config = self._config(seller_id, thread_id, callbacks)
         return self._execute(Command(resume=answer), config)
 
+    async def aresume(
+        self, seller_id: str, thread_id: str, answer: str, callbacks: list | None = None
+    ) -> TurnResult:
+        config = self._config(seller_id, thread_id, callbacks)
+        return await self._aexecute(Command(resume=answer), config)
+
     def pending_confirmation(self, seller_id: str, thread_id: str) -> PendingConfirmation | None:
         """Is a cancellation waiting for y/n in this conversation?"""
-        return self._pending_confirmation(self._config(seller_id, thread_id))
+        return _pending(self.graph.get_state(self._config(seller_id, thread_id)))
 
-    def _pending_confirmation(self, config: dict) -> PendingConfirmation | None:
-        state = self.graph.get_state(config)
-        if state.interrupts:
-            msgs = state.values.get("messages", [])
-            return PendingConfirmation(state.interrupts[0].value, _turn_tools(msgs))
-        return None
+    async def apending_confirmation(self, seller_id: str, thread_id: str) -> PendingConfirmation | None:
+        return _pending(await self.graph.aget_state(self._config(seller_id, thread_id)))
+
+    @staticmethod
+    def _prepare(state, message: str) -> tuple[PendingConfirmation | None, dict | None]:
+        pending = _pending(state)
+        if pending:
+            # A cancellation is waiting for y/n: it isn't mixed with another message.
+            return pending, None
+        # If the previous turn was cut by an unexpected error in a tool, the
+        # history ended in a tool request without a response: it's closed here,
+        # so the conversation continues instead of failing forever.
+        messages = state.values.get("messages", []) if state.values else []
+        closings = close_tool_calls(
+            messages[-1], "No ejecutada: el turno anterior se interrumpió por un error."
+        ) if messages else []
+        return None, {"messages": [*closings, HumanMessage(message)]}
 
     def _execute(self, graph_input: Any, config: dict) -> TurnResult:
         try:
             output = self.graph.invoke(graph_input, config)
         except GraphRecursionError:
             return Reply(ESCALATION_MESSAGE.format(ticket=_ticket(config)), escalated=True)
+        return _result(output)
 
-        msgs = output["messages"]
-        if output.get("__interrupt__"):
-            return PendingConfirmation(output["__interrupt__"][0].value, _turn_tools(msgs))
+    async def _aexecute(self, graph_input: Any, config: dict) -> TurnResult:
+        try:
+            output = await self.graph.ainvoke(graph_input, config)
+        except GraphRecursionError:
+            return Reply(ESCALATION_MESSAGE.format(ticket=_ticket(config)), escalated=True)
+        return _result(output)
 
-        last = msgs[-1]
-        text = (last.text if isinstance(last, AIMessage) else str(last.content)).strip()
-        no_text = None
-        if not text:
-            # Safety refusal, max_tokens cut or malformed tool_call: the
-            # seller gets a clear message, not an empty line.
-            no_text = last.response_metadata.get("stop_reason") or "empty"
-            text = NO_REPLY_MESSAGE
-        return Reply(
-            text=text,
-            tools=_turn_tools(msgs),
-            escalated=bool(last.additional_kwargs.get("escalated")),
-            tokens=_turn_tokens(msgs),
-            no_text=no_text,
-            model=(last.response_metadata or {}).get("model_name") if isinstance(last, AIMessage) else None,
-            policy=_policy_result(turn_messages(msgs)),
-            tool_errors=len(errors := [
-                m for m in turn_messages(msgs)
-                if isinstance(m, ToolMessage) and m.status == "error"
-            ]),
-            rule_rejections=sum(1 for m in errors if is_rule_rejection(m.content)),
-        )
+
+def _pending(state) -> PendingConfirmation | None:
+    if state.interrupts:
+        msgs = state.values.get("messages", [])
+        return PendingConfirmation(state.interrupts[0].value, _turn_tools(msgs))
+    return None
+
+
+def _result(output: dict) -> TurnResult:
+    msgs = output["messages"]
+    if output.get("__interrupt__"):
+        return PendingConfirmation(output["__interrupt__"][0].value, _turn_tools(msgs))
+
+    last = msgs[-1]
+    text = (last.text if isinstance(last, AIMessage) else str(last.content)).strip()
+    no_text = None
+    if not text:
+        # Safety refusal, max_tokens cut or malformed tool_call: the
+        # seller gets a clear message, not an empty line.
+        no_text = last.response_metadata.get("stop_reason") or "empty"
+        text = NO_REPLY_MESSAGE
+    return Reply(
+        text=text,
+        tools=_turn_tools(msgs),
+        escalated=bool(last.additional_kwargs.get("escalated")),
+        tokens=_turn_tokens(msgs),
+        no_text=no_text,
+        model=(last.response_metadata or {}).get("model_name") if isinstance(last, AIMessage) else None,
+        policy=_policy_result(turn_messages(msgs)),
+        tool_errors=len(errors := [
+            m for m in turn_messages(msgs)
+            if isinstance(m, ToolMessage) and m.status == "error"
+        ]),
+        rule_rejections=sum(1 for m in errors if is_rule_rejection(m.content)),
+    )
 
 
 # ---------- Wiring of the real app (composition root) ----------
 
-def create_agent(callbacks: list[BaseCallbackHandler] | None = None) -> Agent:
+def create_agent(
+    callbacks: list[BaseCallbackHandler] | None = None,
+    checkpointer: BaseCheckpointSaver | None = None,
+) -> Agent:
     """The only place where the real pieces are chosen: the model according to
     MODEL (Claude or Gemini) and the marketplace (Postgres or simulated) with
     faults from the .env. Raises ConfigError if something is missing: it fails
-    at startup, not later."""
+    at startup, not later. `checkpointer`: the API passes the async one."""
     from support_agent.marketplace import Faults, SimulatedMarketplace
     from support_agent.models import create_embeddings, create_fallbacks, create_model
     from support_agent.persistence import create_checkpointer, postgres_pool
@@ -369,7 +411,8 @@ def create_agent(callbacks: list[BaseCallbackHandler] | None = None) -> Agent:
     return Agent(
         model=model,
         marketplace=marketplace,  # same port, another adapter
-        checkpointer=create_checkpointer(),  # Postgres if there's DATABASE_URL
+        # Postgres if there's DATABASE_URL (sync: CLI; the API brings the async one)
+        checkpointer=checkpointer if checkpointer is not None else create_checkpointer(),
         callbacks=callbacks,
         policies=EmbeddingPolicyRetriever(embeddings) if embeddings else None,
         fallbacks=create_fallbacks(),  # empty if none or their key is missing

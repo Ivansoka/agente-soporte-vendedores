@@ -27,6 +27,7 @@ from langgraph.types import interrupt
 
 from support_agent.domain import (
     DomainError,
+    OrderStatus,
     Period,
     compute_sales_metrics,
     period_range,
@@ -38,10 +39,14 @@ YES_ANSWERS = {"s", "si", "sí", "y", "yes"}
 
 # Tool names as the LLM sees them.
 GET_ORDER = "consultar_orden"
+LIST_ORDERS = "listar_ordenes"
 PENDING_QUESTIONS = "preguntas_pendientes"
 CANCEL_ORDER = "cancelar_orden"
 SALES_METRICS = "metricas_ventas"
 SEARCH_POLICY = "buscar_politica"
+
+
+LIST_LIMIT = 10  # enough for a chat; in production, pagination with a cursor
 
 
 def seller_id_from(config: RunnableConfig) -> str:
@@ -78,6 +83,29 @@ def create_tools(
         except DomainError as e:
             raise ToolException(str(e)) from e
         return _json(order.summary())
+
+    @tool(LIST_ORDERS)
+    def list_orders(
+        config: RunnableConfig,
+        estado: Literal["new", "paid", "shipped", "delivered", "cancelled"] | None = None,
+    ) -> str:
+        """Lista las órdenes del vendedor, las más nuevas primero (hasta 10).
+        Opcional: solo un estado (new = nueva, paid = pagada / para despachar,
+        shipped = despachada, delivered = entregada, cancelled = cancelada).
+        Usala cuando el vendedor pregunte qué órdenes tiene, sin dar un número."""
+        try:
+            orders = marketplace.list_orders(
+                seller_id_from(config),
+                OrderStatus(estado) if estado else None,
+                LIST_LIMIT + 1,  # one more to know if there are more
+            )
+        except DomainError as e:
+            raise ToolException(str(e)) from e
+        return _json({
+            "filtro": estado or "todas",
+            "ordenes": [o.summary() for o in orders[:LIST_LIMIT]],
+            "hay_mas": len(orders) > LIST_LIMIT,
+        })
 
     @tool(PENDING_QUESTIONS)
     def pending_questions(config: RunnableConfig, limit: int = 5) -> str:
@@ -181,7 +209,7 @@ def create_tools(
             })
         return _json({"politicas": [m.summary() for m in matches]})
 
-    tools = [get_order, pending_questions, cancel_order, sales_metrics]
+    tools = [get_order, list_orders, pending_questions, cancel_order, sales_metrics]
     if policies is not None:
         tools.append(search_policy)
     for t in tools:
