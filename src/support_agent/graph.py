@@ -397,7 +397,6 @@ def create_agent(
     from support_agent.marketplace import Faults, SimulatedMarketplace
     from support_agent.models import create_embeddings, create_fallbacks, create_model
     from support_agent.persistence import create_checkpointer, postgres_pool
-    from support_agent.policies import EmbeddingPolicyRetriever
 
     model, _ = create_model()
     pool = postgres_pool()  # None without DATABASE_URL
@@ -415,6 +414,20 @@ def create_agent(
         # Postgres if there's DATABASE_URL (sync: CLI; the API brings the async one)
         checkpointer=checkpointer if checkpointer is not None else create_checkpointer(),
         callbacks=callbacks,
-        policies=EmbeddingPolicyRetriever(embeddings) if embeddings else None,
+        policies=_policies(embeddings, pool),
         fallbacks=create_fallbacks(),  # empty if none or their key is missing
     )
+
+
+def _policies(embeddings, pool):
+    """Policy search: pgvector if there's Postgres (persistent index shared by
+    replicas), in memory if not. None without embeddings (no GOOGLE_API_KEY)."""
+    if embeddings is None:
+        return None
+    if pool is not None:
+        from support_agent.policies_pgvector import PgVectorPolicyRetriever
+
+        return PgVectorPolicyRetriever(pool, embeddings)
+    from support_agent.policies import EmbeddingPolicyRetriever
+
+    return EmbeddingPolicyRetriever(embeddings)

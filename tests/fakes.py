@@ -36,6 +36,7 @@ class FakeEmbeddings:
     def __init__(self, fail: bool = False):
         self.fail = fail
         self.document_calls = 0
+        self.documents_embedded = 0  # texts, not calls
         self.query_calls = 0
 
     def _vector(self, text: str) -> list[float]:
@@ -46,6 +47,7 @@ class FakeEmbeddings:
         if self.fail:
             raise ConnectionError("embeddings down")
         self.document_calls += 1
+        self.documents_embedded += len(texts)
         return [self._vector(t) for t in texts]
 
     def embed_query(self, text: str) -> list[float]:

@@ -26,7 +26,8 @@ src/support_agent/
   seed.py            carga/resetea los datos de ejemplo en Postgres
   tools.py           tools del agente (seller_id viene de la config, nunca del LLM)
   graph.py           grafo LangGraph + contrato Agent.run_turn / resume
-  policies.py        adaptador RAG: embeddings de Gemini + similitud de coseno en memoria
+  policies.py        adaptador RAG en memoria: embeddings de Gemini + similitud de coseno (tests, evals, sin base)
+  policies_pgvector.py  adaptador RAG en Postgres (pgvector): mismo puerto, índice persistente e incremental
   models.py          fábrica multi-proveedor (Claude o Gemini según MODEL), embeddings y precios
   observability.py   Langfuse: sesión, usuario y scores por turno
   metrics.py         reporte de métricas desde Langfuse (make metrics)
@@ -58,6 +59,7 @@ data/policies.json     6 políticas del marketplace
 | Dos cancelaciones a la vez no se pisan | Transacción con `SELECT … FOR UPDATE` | La segunda espera y ve la orden ya cancelada |
 | El LLM caído no corta el turno | Respaldos en orden (`with_fallbacks`), pocos reintentos y tope de 60 s | Ante un 503 responde otro modelo y la CLI lo avisa |
 | Se recupera solo si Postgres se reinicia | El pool verifica cada conexión antes de entregarla (`check_connection`) | Sin eso, las conexiones viejas (muertas) hacían fallar los primeros pedidos |
+| El RAG responde igual con cualquier adaptador | Tests de contrato contra memoria y pgvector | Cambiar dónde viven los vectores no cambia qué política se encuentra |
 | Fallas de la API | Adaptador: reintentos con backoff + jitter, idempotencia | El grafo no sabe de HTTP |
 | No inventar reglas | `buscar_politica` con umbral de relevancia + prompt | Bajo el umbral la tool responde "sin política" |
 | El front no ejecuta texto de terceros | Escapa todo el HTML antes del formato + CSP | Las respuestas pueden citar preguntas de compradores |
@@ -67,7 +69,11 @@ data/policies.json     6 políticas del marketplace
 
 - **Tool `buscar_politica`**: el modelo la usa solo cuando la pregunta es sobre reglas o plazos, no en cada mensaje.
 - **6 políticas** (`data/policies.json`): cancelaciones, devoluciones, despacho, reclamos, preguntas y reputación. **Un fragmento por política**: son textos cortos y cada uno es una unidad de sentido.
-- **Embeddings de Gemini** (`gemini-embedding-2`) y **similitud de coseno en memoria**: 6 documentos no justifican una base vectorial. La API calcula los vectores al arrancar, en segundo plano (sin demorar el arranque); la CLI, en la primera búsqueda.
+- **Embeddings de Gemini** (`gemini-embedding-2`) y **similitud de coseno**, con dos adaptadores del puerto `PolicyRetriever`:
+  - **pgvector** (con Postgres, lo que usa la app): los vectores viven en una tabla y Postgres calcula la distancia (`<=>`). El índice persiste: al arrancar solo se recalculan las políticas cuyo texto (o el modelo de embeddings) cambió, por hash; las que se sacan del JSON se borran. Todas las réplicas comparten el mismo índice.
+  - **En memoria** (tests, evals y sin base): mismo cálculo en Python.
+  - Los mismos tests de contrato corren contra los dos, y con embeddings reales dan los mismos resultados (verificado). Sin índice ANN: con 6 filas el recorrido completo es instantáneo; con miles, HNSW.
+  - La API sincroniza el índice al arrancar, en segundo plano; la CLI, en la primera búsqueda.
 - **Umbral de relevancia 0,67**, calibrado con consultas reales: las que tienen política dieron 0,695–0,791; las que no, 0,510–0,639. Bajo el umbral, la tool devuelve "sin política" y el agente dice que no tiene esa información.
 - Si la API de embeddings falla, el agente lo explica; no se cae.
 

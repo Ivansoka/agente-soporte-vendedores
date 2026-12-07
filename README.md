@@ -42,7 +42,7 @@ El modelo decide qué tool usar (`listar_ordenes`, `consultar_orden`, `preguntas
 3. **El `seller_id` lo pone el sistema** (config del run, API key), nunca el LLM: no se puede alucinar ni inyectar.
 4. **Reglas y números en el dominio:** qué se puede cancelar, métricas exactas (`Decimal`); el LLM explica, no calcula.
 5. **Errores con salida prolija:** errores de dominio vuelven al LLM para explicarlos; límite de vueltas → derivar a humano (nodo `escalate`); modelo caído → respaldo.
-6. **RAG con umbral calibrado:** bajo el umbral dice "no tengo esa información" en vez de inventar.
+6. **RAG con umbral calibrado, en pgvector:** bajo el umbral dice "no tengo esa información" en vez de inventar. El índice vive en Postgres y solo se recalcula lo que cambió.
 7. **Tests vs evals:** el diseño se prueba con un modelo falso; el comportamiento del LLM real, con 13 evals que miran el estado final.
 8. **Observabilidad en el borde:** una traza por turno y scores por resultado; métricas técnicas, de comportamiento y de negocio con umbrales: [docs/metricas.md](docs/metricas.md).
 

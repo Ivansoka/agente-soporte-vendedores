@@ -1,6 +1,8 @@
-"""Policy RAG with fake embeddings: ranking, threshold, index and errors."""
+"""Policy RAG with fake embeddings: ranking, threshold, index and errors.
+The contract tests run against BOTH adapters (in memory and pgvector)."""
 
 import json
+import os
 
 import pytest
 
@@ -9,10 +11,40 @@ from support_agent.policies import EmbeddingPolicyRetriever, cosine
 from support_agent.tools import create_tools
 from tests.fakes import FakeEmbeddings
 
+TEST_SCHEMA = "marketplace_test"
+
 
 def retriever(**kw) -> tuple[EmbeddingPolicyRetriever, FakeEmbeddings]:
     emb = FakeEmbeddings(fail=kw.pop("fail", False))
     return EmbeddingPolicyRetriever(emb, **kw), emb
+
+
+def _pg_pool():
+    from support_agent.persistence import postgres_pool
+
+    return postgres_pool()
+
+
+def _empty_pg_index():
+    with _pg_pool().connection() as conn:
+        conn.execute(f"DROP TABLE IF EXISTS {TEST_SCHEMA}.policies")
+
+
+@pytest.fixture(params=["memory", "pgvector"])
+def make(request):
+    """Retriever factory: every contract test runs against both adapters."""
+    if request.param == "pgvector":
+        if not os.getenv("DATABASE_URL"):
+            pytest.skip("no DATABASE_URL")
+        from support_agent.policies_pgvector import PgVectorPolicyRetriever
+
+        _empty_pg_index()
+
+        def build(fail=False, **kw):
+            emb = FakeEmbeddings(fail=fail)
+            return PgVectorPolicyRetriever(_pg_pool(), emb, schema=TEST_SCHEMA, **kw), emb
+        return build
+    return retriever
 
 
 def test_cosine():
@@ -21,33 +53,33 @@ def test_cosine():
     assert cosine([0, 0], [1, 0]) == 0.0  # null vector: no division by zero
 
 
-def test_returns_the_most_relevant_policy_first():
-    r, _ = retriever(threshold=0.5)
+def test_returns_the_most_relevant_policy_first(make):
+    r, _ = make(threshold=0.5)
     found = r.search("¿puedo cancelar si ya despaché?")
     assert found[0].policy.id == "POL-CANCELACIONES"
     assert found[0].relevance >= found[-1].relevance
 
 
-def test_below_the_threshold_returns_nothing():
-    r, _ = retriever(threshold=0.5)
+def test_below_the_threshold_returns_nothing(make):
+    r, _ = make(threshold=0.5)
     assert r.search("¿cómo cambio mi contraseña?") == []
 
 
-def test_respects_k():
-    r, _ = retriever(threshold=0.0)
+def test_respects_k(make):
+    r, _ = make(threshold=0.0)
     assert len(r.search("cancelar", k=1)) == 1
 
 
-def test_indexes_only_once_and_only_on_the_first_search():
-    r, emb = retriever()
+def test_indexes_only_once_and_only_on_the_first_search(make):
+    r, emb = make()
     assert emb.document_calls == 0  # starting doesn't call the API
     r.search("cancelar")
     r.search("devolución")
     assert emb.document_calls == 1 and emb.query_calls == 2
 
 
-def test_if_embeddings_fail_it_is_a_domain_error():
-    r, _ = retriever(fail=True)
+def test_if_embeddings_fail_it_is_a_domain_error(make):
+    r, _ = make(fail=True)
     with pytest.raises(PoliciesUnavailable):
         r.search("cancelar")
 
@@ -108,3 +140,57 @@ def test_warm_up_with_the_api_down_does_not_break():
             raise ConnectionError("503")
 
     EmbeddingPolicyRetriever(Down()).warm_up()  # only logs
+
+
+
+# ---------- pgvector: persistent, incremental index ----------
+
+with_postgres = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="no DATABASE_URL")
+
+
+def _pgv(path, emb):
+    from support_agent.policies_pgvector import PgVectorPolicyRetriever
+
+    return PgVectorPolicyRetriever(_pg_pool(), emb, path=path, schema=TEST_SCHEMA, threshold=0.5)
+
+
+@with_postgres
+def test_pgvector_reembeds_only_what_changed(tmp_path):
+    from support_agent.policies import POLICIES_PATH
+
+    _empty_pg_index()
+    policies = json.loads(POLICIES_PATH.read_text(encoding="utf-8"))
+    path = tmp_path / "policies.json"
+    path.write_text(json.dumps(policies), encoding="utf-8")
+
+    first = FakeEmbeddings()
+    _pgv(path, first).search("cancelar")
+    assert first.documents_embedded == len(policies)
+
+    # Restart: the index is in Postgres, nothing is embedded again.
+    restart = FakeEmbeddings()
+    _pgv(path, restart).search("cancelar")
+    assert restart.document_calls == 0
+
+    # One policy changes and another one is removed: only that one is embedded.
+    policies[0]["text"] += " Actualizada."
+    removed = policies.pop()
+    path.write_text(json.dumps(policies), encoding="utf-8")
+    change = FakeEmbeddings()
+    _pgv(path, change).search("cancelar")
+    assert change.documents_embedded == 1
+    with _pg_pool().connection() as conn:
+        ids = {r["id"] for r in conn.execute(f"SELECT id FROM {TEST_SCHEMA}.policies").fetchall()}
+    assert removed["id"] not in ids and len(ids) == len(policies)
+
+
+@with_postgres
+def test_pgvector_and_memory_give_the_same_results():
+    from support_agent.policies_pgvector import PgVectorPolicyRetriever
+
+    _empty_pg_index()
+    memory = EmbeddingPolicyRetriever(FakeEmbeddings(), threshold=0.3)
+    pg = PgVectorPolicyRetriever(_pg_pool(), FakeEmbeddings(), schema=TEST_SCHEMA, threshold=0.3)
+    for q in ["¿puedo cancelar?", "devolución de un producto", "reclamo del comprador", "contraseña"]:
+        assert [(m.policy.id, m.relevance) for m in memory.search(q, k=3)] == \
+               [(m.policy.id, m.relevance) for m in pg.search(q, k=3)], q

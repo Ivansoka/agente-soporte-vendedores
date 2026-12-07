@@ -2,8 +2,9 @@
 
 - One chunk per policy: they're short texts and each one is a unit of
   meaning. With long documents they would be split by section.
-- In-memory vectors and cosine similarity: 6 documents don't justify a
-  vector database (in production: pgvector, next to the planned Postgres).
+- In-memory vectors and cosine similarity. With Postgres, the app uses the
+  pgvector adapter instead (policies_pgvector.py): same port, same contract
+  tests. This one stays for tests, evals and running without a database.
 - Lazy index: vectors are computed on the first search, so starting the app
   doesn't call the API.
 - The threshold lives here and not in the tool: it depends on the embeddings model.
@@ -34,11 +35,15 @@ def cosine(a: list[float], b: list[float]) -> float:
     return sum(x * y for x, y in zip(a, b)) / norm if norm else 0.0
 
 
+def load_policies(path: Path = POLICIES_PATH) -> list[Policy]:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    return [Policy(p["id"], p["title"], p["text"]) for p in data]
+
+
 class EmbeddingPolicyRetriever:
     def __init__(self, embeddings: Embeddings, path: Path = POLICIES_PATH,
                  threshold: float = THRESHOLD):
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-        self._policies = [Policy(p["id"], p["title"], p["text"]) for p in data]
+        self._policies = load_policies(path)
         self._embeddings = embeddings
         self._threshold = threshold
         self._vectors: list[list[float]] | None = None
