@@ -103,7 +103,10 @@ def create_tools(
             raise ToolException(str(e)) from e
         return _json({
             "filtro": estado or "todas",
-            "ordenes": [o.summary() for o in orders[:LIST_LIMIT]],
+            # Without "actualizada": with 7 orders and 14 dates, the model mixed
+            # them up ("updated on Tuesday" → "the Tuesday one"). One date per order.
+            "ordenes": [{k: v for k, v in o.summary().items() if k != "actualizada"}
+                        for o in orders[:LIST_LIMIT]],
             "hay_mas": len(orders) > LIST_LIMIT,
         })
 

@@ -74,4 +74,4 @@ data/policies.json     6 políticas del marketplace
 ## Tests y evals
 
 - **Tests (`tests/`):** verifican el **diseño** con un modelo falso de respuestas guionadas: enrutamiento, confirmación, aislamiento, reintentos, idempotencia, derivación. Determinísticos y gratis. Los **tests de contrato del marketplace corren contra los dos adaptadores** (simulado y Postgres), en un esquema aparte.
-- **Evals (`evals/`, 12 casos, 12/12 OK el 7/12):** miden el **comportamiento del LLM real**. Los chequeos son en código y miran el **estado final del marketplace**, no solo el texto: lo que pasó, no lo que el modelo dice que pasó. Dos casos salieron de bugs encontrados probando: sugerencias que inventaban datos y una repregunta después de un "no".
+- **Evals (`evals/`, 13 casos, 13/13 OK el 7/12):** miden el **comportamiento del LLM real**. Los chequeos son en código y miran el **estado final del marketplace**, no solo el texto: lo que pasó, no lo que el modelo dice que pasó. Dos casos salieron de bugs encontrados probando: sugerencias que inventaban datos y una repregunta después de un "no".

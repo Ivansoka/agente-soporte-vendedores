@@ -67,3 +67,12 @@ def test_question_summary_marks_the_text_as_the_buyers():
     s = question("Q-1", 5).summary(now=T0)
     assert s["texto_del_comprador"] == "?"
     assert s["horas_sin_responder"] == 5
+
+
+def test_dates_for_the_llm_carry_the_weekday():
+    from datetime import datetime, timezone
+
+    from support_agent.domain import date_label
+
+    assert date_label(datetime(2026, 12, 1, 12, tzinfo=timezone.utc)) == "2026-12-01 (martes)"
+    assert date_label(datetime(2026, 12, 4, 10, tzinfo=timezone.utc)) == "2026-12-04 (viernes)"

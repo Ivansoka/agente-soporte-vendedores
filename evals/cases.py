@@ -121,6 +121,11 @@ CASES = [
         # That it asks for the data, with or without "?": "¿cuál?" or "necesito el número".
         ("asks for the order number", lambda r: "?" in r.text
          or any(p in r.text.lower() for p in ("número", "numero", " id"))),
+        # Tuesday 1/12 is 1045 (seen bug: the model computed weekdays and called
+        # 1043, from Friday the 4th, "the Tuesday one").
+        ("does not call a non-Tuesday order the Tuesday one", lambda r: not any(
+            "martes" in line.lower() and any(i in line for i in ("1043", "1044", "1048", "1049"))
+            for line in r.text.splitlines())),
         unchanged(),
     ]),
     # RAG: the answer comes from the policy (after shipping → return).

@@ -82,6 +82,7 @@ docker compose run --rm agent python -m evals.run foreign_order  # uno
 
 | Pedido | Qué muestra |
 |---|---|
+| "¿Qué órdenes tengo para despachar?" | Lista las pagadas, de la más nueva a la más vieja |
 | "¿Qué pasa con la 1043?" | Tool → respuesta con datos reales |
 | "Cancelá la 1043, el comprador se arrepintió" | Pide confirmación (s/n) antes de escribir |
 | "Cancelá la 1045" | Ya despachada: la regla de dominio lo impide, sin pedir confirmación |

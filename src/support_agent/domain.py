@@ -76,6 +76,15 @@ class MarketplaceUnavailable(DomainError):
 
 # ---------- Entities ----------
 
+WEEKDAYS = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
+
+
+def date_label(moment: datetime) -> str:
+    """"2026-12-04 (viernes)". The weekday is computed here, not by the LLM:
+    asked for "the Tuesday order", a model got the days wrong (seen in a test)."""
+    return f"{moment.date().isoformat()} ({WEEKDAYS[moment.weekday()]})"
+
+
 @dataclass(frozen=True)
 class Order:
     id: str
@@ -96,8 +105,8 @@ class Order:
             "producto": self.product,
             "cantidad": self.quantity,
             "total": f"{self.total:.2f} {self.currency}",
-            "creada": self.created_at.date().isoformat(),
-            "actualizada": self.updated_at.date().isoformat(),
+            "creada": date_label(self.created_at),
+            "actualizada": date_label(self.updated_at),
             "cancelable": self.status in CANCELLABLE,
         }
 

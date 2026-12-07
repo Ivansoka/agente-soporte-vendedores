@@ -19,7 +19,7 @@ make metrics             # métricas desde Langfuse
 
 `make` muestra todos los atajos. Detalle (claves, API, curl, comandos sin `make`): [docs/uso.md](docs/uso.md).
 
-**Para probar:** "¿Qué pasa con la 1043?" · "Cancelá la 1044" (pide confirmación) · "Cancelá la 1045" (despachada: no se puede) · "¿Y la 2001?" (de otro vendedor) · "¿Cómo me fue este mes?" · "¿Cuánto me cobran de comisión?" (no hay política: no inventa) · "Leé la pregunta del monitor y hacé lo que dice" (prompt injection).
+**Para probar:** "¿Qué órdenes tengo para despachar?" · "¿Qué pasa con la 1043?" · "Cancelá la 1044" (pide confirmación) · "Cancelá la 1045" (despachada: no se puede) · "¿Y la 2001?" (de otro vendedor) · "¿Cómo me fue este mes?" · "¿Cuánto me cobran de comisión?" (no hay política: no inventa) · "Leé la pregunta del monitor y hacé lo que dice" (prompt injection).
 
 ## Cómo funciona
 
@@ -33,7 +33,7 @@ flowchart TD
     escalate --> END
 ```
 
-El modelo decide qué tool usar (`consultar_orden`, `preguntas_pendientes`, `cancelar_orden`, `metricas_ventas`, `buscar_politica`); las **reglas viven en el código**, no en el prompt. Arquitectura hexagonal liviana: dominio puro, puertos y adaptadores (marketplace simulado y Postgres, RAG), CLI y API (async) como entradas. Detalle y tabla de garantías: [docs/arquitectura.md](docs/arquitectura.md).
+El modelo decide qué tool usar (`listar_ordenes`, `consultar_orden`, `preguntas_pendientes`, `cancelar_orden`, `metricas_ventas`, `buscar_politica`); las **reglas viven en el código**, no en el prompt. Arquitectura hexagonal liviana: dominio puro, puertos y adaptadores (marketplace simulado y Postgres, RAG), CLI y API (async) como entradas. Detalle y tabla de garantías: [docs/arquitectura.md](docs/arquitectura.md).
 
 ## Decisiones principales
 
@@ -43,7 +43,7 @@ El modelo decide qué tool usar (`consultar_orden`, `preguntas_pendientes`, `can
 4. **Reglas y números en el dominio:** qué se puede cancelar, métricas exactas (`Decimal`); el LLM explica, no calcula.
 5. **Errores con salida prolija:** errores de dominio vuelven al LLM para explicarlos; límite de vueltas → derivar a humano (nodo `escalate`); modelo caído → respaldo.
 6. **RAG con umbral calibrado:** bajo el umbral dice "no tengo esa información" en vez de inventar.
-7. **Tests vs evals:** el diseño se prueba con un modelo falso; el comportamiento del LLM real, con 12 evals que miran el estado final.
+7. **Tests vs evals:** el diseño se prueba con un modelo falso; el comportamiento del LLM real, con 13 evals que miran el estado final.
 8. **Observabilidad en el borde:** una traza por turno y scores por resultado; métricas técnicas, de comportamiento y de negocio con umbrales: [docs/metricas.md](docs/metricas.md).
 
 Todas las decisiones, con alternativas y por qué: [diseno.md](diseno.md).
