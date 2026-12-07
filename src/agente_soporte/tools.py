@@ -19,10 +19,11 @@ from typing import Annotated
 
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, InjectedToolCallId, ToolException, tool
+from langgraph.prebuilt import InjectedState
 from langgraph.types import interrupt
 
 from agente_soporte.dominio import ErrorDominio, validar_cancelacion
-from agente_soporte.marketplace import MarketplaceClient
+from agente_soporte.puertos import MarketplaceClient
 
 RESPUESTAS_SI = {"s", "si", "sí", "y", "yes"}
 
@@ -82,10 +83,19 @@ def crear_tools(
         motivo: str,
         config: RunnableConfig,
         tool_call_id: Annotated[str, InjectedToolCallId],
+        state: Annotated[dict, InjectedState],
     ) -> str:
         """Cancela UNA orden del vendedor. Solo se pueden cancelar órdenes en
         estado new o paid. Antes de cancelar se le pide confirmación al
         vendedor; si no confirma, la orden queda como estaba."""
+        # Una sola cancelación por paso, con cualquier proveedor: si el modelo
+        # pidió varias en paralelo, se rechazan todas y tiene que ir de a una
+        # (nunca dos confirmaciones mezcladas).
+        pedido = state["messages"][-1]
+        if sum(tc["name"] == "cancelar_orden" for tc in getattr(pedido, "tool_calls", [])) > 1:
+            raise ToolException(
+                "Se pidieron varias cancelaciones a la vez. Cancelá de a una orden por vez."
+            )
         seller_id = seller_id_de(config)
         order_id = _normalizar_id(order_id)
         try:

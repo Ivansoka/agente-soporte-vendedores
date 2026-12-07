@@ -27,11 +27,6 @@ class State(TypedDict):
     messages: Annotated[list[AnyMessage], add_messages]
 
 
-@pytest.fixture
-def mp():
-    return MarketplaceSimulado(dormir=lambda s: None)
-
-
 def armar(mp):
     g = StateGraph(State)
     g.add_node("tools", ToolNode(crear_tools(mp, ahora=lambda: AHORA)))
@@ -57,7 +52,7 @@ def ultimo_tool_message(resultado) -> ToolMessage:
 def test_el_llm_no_ve_seller_id_ni_config(mp):
     for t in crear_tools(mp):
         expuestos = set(t.tool_call_schema.model_json_schema()["properties"])
-        assert not expuestos & {"seller_id", "config", "tool_call_id"}, t.name
+        assert not expuestos & {"seller_id", "config", "tool_call_id", "state"}, t.name
 
 
 # ---------- consultar_orden ----------
@@ -142,6 +137,31 @@ def test_cancelar_despachada_falla_sin_pedir_confirmacion(mp):
     assert "__interrupt__" not in res
     msg = ultimo_tool_message(res)
     assert msg.status == "error" and "shipped" in msg.content
+
+
+def test_dos_cancelaciones_en_paralelo_se_rechazan(mp):
+    grafo = armar(mp)
+    config = {"configurable": {"thread_id": "t", "seller_id": "S-100"}}
+    msg = AIMessage(content="", tool_calls=[
+        {"name": "cancelar_orden", "args": {"order_id": "1043", "motivo": "x"}, "id": "a"},
+        {"name": "cancelar_orden", "args": {"order_id": "1044", "motivo": "x"}, "id": "b"},
+    ])
+    res = grafo.invoke({"messages": [msg]}, config)
+    assert "__interrupt__" not in res
+    errores = [m for m in res["messages"] if isinstance(m, ToolMessage)]
+    assert len(errores) == 2 and all(m.status == "error" for m in errores)
+    assert mp.obtener_orden("S-100", "1043").estado == EstadoOrden.PAID
+
+
+def test_lectura_en_paralelo_con_una_cancelacion_esta_permitida(mp):
+    grafo = armar(mp)
+    config = {"configurable": {"thread_id": "t", "seller_id": "S-100"}}
+    msg = AIMessage(content="", tool_calls=[
+        {"name": "consultar_orden", "args": {"order_id": "1044"}, "id": "a"},
+        {"name": "cancelar_orden", "args": {"order_id": "1043", "motivo": "x"}, "id": "b"},
+    ])
+    res = grafo.invoke({"messages": [msg]}, config)
+    assert res["__interrupt__"][0].value["orden"]["order_id"] == "1043"
 
 
 def test_cancelar_orden_ajena_falla_sin_pedir_confirmacion(mp):

@@ -1,6 +1,6 @@
-"""Puerto MarketplaceClient + adaptador simulado (JSON en memoria, con fallas).
+"""Adaptador simulado del puerto MarketplaceClient (JSON en memoria, con fallas).
 
-El puerto es el contrato que usan las tools. El adaptador simulado es la
+El contrato está en puertos.py. Este adaptador es la
 "API del marketplace" de la demo: lee el JSON, puede fallar a propósito
 (timeout, 500) y reintenta con backoff. Mañana, un adaptador HTTP o Postgres
 cumple el mismo contrato sin tocar dominio, tools ni grafo.
@@ -17,7 +17,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Protocol, TypeVar
+from typing import TypeVar
 
 from agente_soporte.dominio import (
     EstadoOrden,
@@ -34,21 +34,6 @@ log = logging.getLogger(__name__)
 RUTA_DATOS = Path(__file__).resolve().parents[2] / "data" / "marketplace.json"
 
 T = TypeVar("T")
-
-
-# ---------- Puerto ----------
-
-class MarketplaceClient(Protocol):
-    """Contrato con el marketplace. `seller_id` va en TODAS las llamadas:
-    el aislamiento entre vendedores no depende del LLM."""
-
-    def obtener_orden(self, seller_id: str, order_id: str) -> Orden: ...
-
-    def cancelar_orden(
-        self, seller_id: str, order_id: str, motivo: str, idempotency_key: str
-    ) -> Orden: ...
-
-    def preguntas_pendientes(self, seller_id: str, limit: int = 5) -> list[Pregunta]: ...
 
 
 # ---------- Errores transitorios (internos del adaptador) ----------

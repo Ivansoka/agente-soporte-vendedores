@@ -65,13 +65,17 @@ flowchart TD
 ### Contrato de ejecución
 
 ```
-run_turn(seller_id, thread_id, mensaje) -> Respuesta | ConfirmacionPendiente
-resume(seller_id, thread_id, "s" | "n")  -> Respuesta
+Agente.run_turn(seller_id, thread_id, mensaje) -> Respuesta | ConfirmacionPendiente
+Agente.resume(seller_id, thread_id, "s" | "n")  -> Respuesta | ConfirmacionPendiente
 ```
 
-- `config = {"configurable": {"thread_id": ..., "seller_id": ...}, "callbacks": [langfuse]}`
+- `Respuesta`: `texto`, `tools` del turno, `derivado`, `tokens`, `sin_texto` (motivo si el modelo no devolvió texto: `refusal`, `max_tokens`, `vacia`).
+- `ConfirmacionPendiente`: los datos del `interrupt` (orden y motivo) + tools del turno.
+- `config = {"configurable": {"thread_id": ..., "seller_id": ...}, "callbacks": [langfuse], "recursion_limit": ...}`
 - `seller_id` y `thread_id` los pone el sistema (CLI hoy, token mañana). El LLM no los ve ni los escribe.
 - La CLI distingue los dos resultados: si el grafo quedó en `interrupt`, muestra la pregunta y llama a `resume`.
+- Si hay una confirmación pendiente y llega un mensaje nuevo, `run_turn` repite la pregunta (no mezcla pedidos).
+- `crear_agente()` es el único lugar donde se eligen las piezas reales (Claude según `MODEL`, marketplace simulado con fallas del `.env`, `InMemorySaver`). Se corre una vez por proceso.
 
 ### Estado
 
@@ -110,6 +114,11 @@ Determinística, en código. `recursion_limit` de LangGraph queda como red de se
 | Input no confiable | Prompt (texto de compradores = dato) + todo lo anterior | Defensa en capas: el prompt reduce, el diseño garantiza |
 
 ### Detalles que un revisor va a buscar
+
+- **Al derivar se cierran los tool_calls pendientes:** cada `tool_use` necesita su `tool_result` en el historial; si no, la API rechaza el próximo pedido y la conversación queda rota. `derivar` agrega un `ToolMessage` de "no ejecutada" antes del aviso.
+- **Respuesta sin texto** (rechazo, corte por `max_tokens`, tool_call mal armado): el vendedor recibe un mensaje claro y el motivo queda en `sin_texto` para medirlo.
+- **`max_tokens` = 16.000:** en los modelos actuales el thinking está siempre activo y consume del tope; con un tope bajo la respuesta se corta.
+- **Tests vs evals:** el grafo se testea con un modelo falso (respuestas guionadas, determinístico, gratis); el comportamiento de Claude se mide con evals.
 
 - **Re-ejecución al retomar:** después de `interrupt`, LangGraph vuelve a correr el nodo `tools` desde el principio. Todo lo que está antes del `interrupt` tiene que ser idempotente (lecturas). La escritura va después.
 - **Tool calls de a una (DECIDIDO):** `bind_tools(..., parallel_tool_calls=False)`. Cada acción irreversible tiene su propia confirmación (nunca dos `interrupt` en el mismo paso) y la traza es lineal. Costo: una vuelta extra al LLM cuando hacen falta varias consultas. En producción, con métricas de latencia: paralelo solo para tools de lectura.

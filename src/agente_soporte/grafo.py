@@ -34,7 +34,7 @@ from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
 from langgraph.types import Command
 
-from agente_soporte.marketplace import MarketplaceClient
+from agente_soporte.puertos import MarketplaceClient
 from agente_soporte.tools import crear_tools
 
 MAX_VUELTAS = 5  # rondas de tools por turno; la siguiente deriva a un humano
@@ -144,10 +144,14 @@ def construir_grafo(
     marketplace: MarketplaceClient,
     checkpointer: BaseCheckpointSaver | None = None,
     max_vueltas: int = MAX_VUELTAS,
+    tools_de_a_una: bool = True,
 ):
     tools = crear_tools(marketplace)
-    # De a una tool por vez: un interrupt por paso y traza lineal (decisión 7).
-    modelo_con_tools = modelo.bind_tools(tools, parallel_tool_calls=False)
+    # De a una tool por vez si el proveedor lo permite: traza lineal (decisión 7).
+    # El grafo no sabe de proveedores: lo decide quien arma la app. La garantía
+    # crítica (una sola cancelación por paso) la aplica cancelar_orden igual.
+    opciones = {"parallel_tool_calls": False} if tools_de_a_una else {}
+    modelo_con_tools = modelo.bind_tools(tools, **opciones)
 
     def llm(state: State) -> dict:
         # El system prompt no se guarda en el estado: se antepone en cada
@@ -203,8 +207,11 @@ class Agente:
         checkpointer: BaseCheckpointSaver | None = None,
         callbacks: list[BaseCallbackHandler] | None = None,
         max_vueltas: int = MAX_VUELTAS,
+        tools_de_a_una: bool = True,
     ):
-        self.grafo = construir_grafo(modelo, marketplace, checkpointer, max_vueltas)
+        self.grafo = construir_grafo(
+            modelo, marketplace, checkpointer, max_vueltas, tools_de_a_una
+        )
         self._callbacks = callbacks or []
         self._max_vueltas = max_vueltas
 
@@ -265,19 +272,17 @@ class Agente:
 
 # ---------- Armado de la app real (composition root) ----------
 
-def crear_modelo() -> BaseChatModel:
-    from langchain_anthropic import ChatAnthropic
-
-    return ChatAnthropic(model=os.getenv("MODEL", "claude-haiku-5-5"), max_tokens=16000)
-
-
 def crear_agente(callbacks: list[BaseCallbackHandler] | None = None) -> Agente:
-    """Acá se eligen los adaptadores reales: Claude + marketplace simulado
-    con fallas configurables por .env."""
+    """Único lugar donde se eligen las piezas reales: el modelo según MODEL
+    (Claude o Gemini) y el marketplace simulado con fallas del .env.
+    Lanza ErrorConfiguracion si falta algo: falla al arrancar, no después."""
     from agente_soporte.marketplace import Fallas, MarketplaceSimulado
+    from agente_soporte.modelos import crear_modelo
 
+    modelo, proveedor = crear_modelo()
     return Agente(
-        modelo=crear_modelo(),
+        modelo=modelo,
         marketplace=MarketplaceSimulado(fallas=Fallas.desde_env()),
         callbacks=callbacks,
+        tools_de_a_una=proveedor.tools_de_a_una,
     )

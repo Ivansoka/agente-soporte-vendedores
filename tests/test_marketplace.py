@@ -8,9 +8,9 @@ from agente_soporte.dominio import (
     OrdenNoEncontrada,
     TransicionInvalida,
 )
+from agente_soporte.puertos import MarketplaceClient
 from agente_soporte.marketplace import (
     Fallas,
-    MarketplaceClient,
     MarketplaceSimulado,
     PoliticaReintentos,
     TimeoutMarketplace,

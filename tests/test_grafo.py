@@ -2,38 +2,11 @@
 Verifican el diseño (enrutamiento, confirmación, límite de vueltas, errores),
 no el comportamiento de Claude: eso lo miden los evals."""
 
-from itertools import count
-
-import pytest
-from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, ToolMessage
 
 from agente_soporte.dominio import EstadoOrden
 from agente_soporte.grafo import Agente, ConfirmacionPendiente, Respuesta
-from agente_soporte.marketplace import MarketplaceSimulado
-
-_ids = count()
-
-
-class ModeloFalso(GenericFakeChatModel):
-    """Devuelve los mensajes guionados en orden. bind_tools no hace nada:
-    las tools las elige el guion."""
-
-    def bind_tools(self, tools, **kwargs):
-        return self
-
-
-def pide(tool: str, **args) -> AIMessage:
-    return AIMessage(content="", tool_calls=[{"name": tool, "args": args, "id": f"c{next(_ids)}"}])
-
-
-def responde(texto: str) -> AIMessage:
-    return AIMessage(content=texto)
-
-
-@pytest.fixture
-def mp():
-    return MarketplaceSimulado(dormir=lambda s: None)
+from tests.fakes import ModeloFalso, pide, responde
 
 
 def agente(mp, *guion, max_vueltas=5) -> Agente:

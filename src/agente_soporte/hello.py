@@ -1,23 +1,19 @@
-"""Hello world: Claude responde y la traza aparece en Langfuse.
+"""Hello world: el modelo (según MODEL en .env) responde y la traza aparece en Langfuse.
 
-Correr con:  uv run python -m agente_soporte.hello
+Correr con:  docker compose run --rm agente python -m agente_soporte.hello
 """
 
-import os
-
 from dotenv import load_dotenv
-from langchain_anthropic import ChatAnthropic
 from langfuse import get_client
 from langfuse.langchain import CallbackHandler
 
-load_dotenv()
+from agente_soporte.modelos import crear_modelo
 
-# Haiku para desarrollar (barato), Opus para evals y demo. Se elige en .env.
-MODEL = os.getenv("MODEL", "claude-haiku-5-5")
+load_dotenv()
 
 
 def main() -> None:
-    llm = ChatAnthropic(model=MODEL, max_tokens=16000)
+    llm, _ = crear_modelo()  # Claude o Gemini según MODEL en .env
     langfuse_handler = CallbackHandler()
 
     respuesta = llm.invoke(
