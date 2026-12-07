@@ -17,7 +17,7 @@ MODEL = os.getenv("MODEL", "claude-haiku-5-5")
 
 
 def main() -> None:
-    llm = ChatAnthropic(model=MODEL, max_tokens=256)
+    llm = ChatAnthropic(model=MODEL, max_tokens=16000)
     langfuse_handler = CallbackHandler()
 
     respuesta = llm.invoke(

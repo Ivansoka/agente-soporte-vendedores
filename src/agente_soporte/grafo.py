@@ -60,6 +60,10 @@ entregada) y métricas de ventas. Decí que no podés y por qué, sin inventar.
 - Respondé en español, breve y concreto.
 """
 
+MENSAJE_SIN_RESPUESTA = (
+    "No pude generar una respuesta para eso. ¿Lo podés reformular?"
+)
+
 MENSAJE_DERIVACION = (
     "No pude resolver tu consulta automáticamente. La derivé a una persona del "
     "equipo de soporte (ticket {ticket}). Te van a contactar por este canal."
@@ -78,6 +82,9 @@ class Respuesta:
     tools: list[dict] = field(default_factory=list)  # [{"name", "args"}] del turno
     derivado: bool = False
     tokens: dict = field(default_factory=dict)  # input/output/total del turno
+    # Si el modelo no devolvió texto: el stop_reason (refusal, max_tokens...)
+    # o "vacia". None = respuesta normal. Sirve para métricas en Langfuse.
+    sin_texto: str | None = None
 
 
 @dataclass
@@ -240,11 +247,19 @@ class Agente:
             return ConfirmacionPendiente(salida["__interrupt__"][0].value, _tools_del_turno(msgs))
 
         ultimo = msgs[-1]
+        texto = (ultimo.text if isinstance(ultimo, AIMessage) else str(ultimo.content)).strip()
+        sin_texto = None
+        if not texto:
+            # Rechazo por seguridad, corte por max_tokens o tool_call mal
+            # armado: el vendedor recibe un mensaje claro, no una línea vacía.
+            sin_texto = ultimo.response_metadata.get("stop_reason") or "vacia"
+            texto = MENSAJE_SIN_RESPUESTA
         return Respuesta(
-            texto=ultimo.text if isinstance(ultimo, AIMessage) else str(ultimo.content),
+            texto=texto,
             tools=_tools_del_turno(msgs),
             derivado=bool(ultimo.additional_kwargs.get("derivado")),
             tokens=_tokens_del_turno(msgs),
+            sin_texto=sin_texto,
         )
 
 
@@ -253,7 +268,7 @@ class Agente:
 def crear_modelo() -> BaseChatModel:
     from langchain_anthropic import ChatAnthropic
 
-    return ChatAnthropic(model=os.getenv("MODEL", "claude-haiku-5-5"), max_tokens=4096)
+    return ChatAnthropic(model=os.getenv("MODEL", "claude-haiku-5-5"), max_tokens=16000)
 
 
 def crear_agente(callbacks: list[BaseCallbackHandler] | None = None) -> Agente:

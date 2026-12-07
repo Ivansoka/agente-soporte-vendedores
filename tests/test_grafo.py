@@ -142,6 +142,26 @@ def test_las_vueltas_se_cuentan_por_turno(mp):
     assert not ag.run_turn("S-100", "t1", "dos").derivado
 
 
+# ---------- Respuesta vacía ----------
+
+def test_respuesta_vacia_da_mensaje_claro(mp):
+    ag = agente(mp, AIMessage(content=""))
+    r = ag.run_turn("S-100", "t1", "hola")
+    assert r.texto.startswith("No pude generar una respuesta")
+    assert r.sin_texto == "vacia"
+
+
+def test_rechazo_del_modelo_queda_registrado(mp):
+    ag = agente(mp, AIMessage(content="", response_metadata={"stop_reason": "refusal"}))
+    r = ag.run_turn("S-100", "t1", "algo")
+    assert r.sin_texto == "refusal"
+
+
+def test_respuesta_normal_no_marca_sin_texto(mp):
+    ag = agente(mp, responde("hola"))
+    assert ag.run_turn("S-100", "t1", "hola").sin_texto is None
+
+
 # ---------- Memoria por conversación ----------
 
 def test_cada_thread_tiene_su_historial(mp):
