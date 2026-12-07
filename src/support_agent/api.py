@@ -1,0 +1,316 @@
+"""HTTP API with FastAPI: another input adapter, like the CLI. It only talks
+to the agent contract (run_turn / resume / pending_confirmation).
+
+- Auth: one API key per seller (Authorization: Bearer <key>). The seller_id
+  comes from the key, NEVER from the body or the URL.
+- Keys aren't stored: API_KEYS holds "seller:sha256(key)".
+- Confirming a cancellation is a separate endpoint: a text message never
+  confirms an irreversible action by mistake.
+- Concurrency: one Langfuse handler per request; a single turn at a time per
+  conversation (the second one gets 409); rate limit per seller (429).
+  The last two live in memory: enough for ONE instance. With several
+  replicas they'd go to Redis or a Postgres lock.
+
+    docker compose up api            chat: http://localhost:8000 · docs: /docs
+    docker compose run --rm agent python -m support_agent.api key S-100
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import math
+import os
+import secrets
+import sys
+import threading
+import time
+import uuid
+from collections import defaultdict, deque
+from collections.abc import Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
+from pathlib import Path as FilePath
+from typing import Any, Literal
+
+from fastapi import Depends, FastAPI, HTTPException, Path
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, Field
+
+from support_agent.graph import Agent, PendingConfirmation, Reply, TurnResult
+from support_agent.models import ConfigError
+
+log = logging.getLogger(__name__)
+
+ThreadId = Path(pattern=r"^[A-Za-z0-9_-]{1,64}$")
+PAGE = FilePath(__file__).parent / "web" / "index.html"
+# The front loads nothing external and only talks to this API.
+CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+       "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+
+
+# ---------- Keys ----------
+
+def hash_key(key: str) -> str:
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+def keys_from_env() -> dict[str, str]:
+    """API_KEYS="S-100:<sha256>,S-200:<sha256>" → {sha256: seller_id}."""
+    keys = {}
+    for pair in filter(None, (p.strip() for p in os.getenv("API_KEYS", "").split(","))):
+        seller, _, digest = pair.partition(":")
+        if not seller or len(digest) != 64:
+            raise ConfigError(f"API_KEYS mal formada cerca de '{seller}': va seller:sha256.")
+        keys[digest.lower()] = seller
+    return keys
+
+
+# ---------- Concurrency and limits (in memory: one instance) ----------
+
+class ConversationBusy(Exception):
+    pass
+
+
+class TurnsInProgress:
+    """One turn at a time per conversation. Two simultaneous messages to the
+    same thread would compete for the same history (and the same confirmation)."""
+
+    def __init__(self) -> None:
+        self._busy: set[str] = set()
+        self._lock = threading.Lock()
+
+    @contextmanager
+    def take(self, key: str) -> Iterator[None]:
+        with self._lock:
+            if key in self._busy:
+                raise ConversationBusy(key)
+            self._busy.add(key)
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._busy.discard(key)
+
+
+class RateLimited(Exception):
+    def __init__(self, wait: float):
+        self.wait = wait
+
+
+class SellerRateLimiter:
+    """Sliding window: at most `per_minute` requests in the last 60 s.
+    Every request calls the LLM: without a limit, a client with a bug (or a
+    leaked key) uses up the whole provider quota."""
+
+    def __init__(self, per_minute: int, clock: Callable[[], float] = time.monotonic):
+        self._max = per_minute
+        self._clock = clock
+        self._requests: dict[str, deque[float]] = defaultdict(deque)
+        self._lock = threading.Lock()
+
+    def register(self, seller: str) -> float | None:
+        """None if it can go through; otherwise, the seconds until a slot frees up."""
+        now = self._clock()
+        with self._lock:
+            requests = self._requests[seller]
+            while requests and requests[0] <= now - 60:
+                requests.popleft()
+            if len(requests) >= self._max:
+                return requests[0] + 60 - now
+            requests.append(now)
+            return None
+
+
+# ---------- HTTP contract ----------
+
+class MessageIn(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+
+
+class ConfirmationIn(BaseModel):
+    confirm: bool
+
+
+class Conversation(BaseModel):
+    thread_id: str
+
+
+class TurnOut(BaseModel):
+    type: Literal["reply", "confirmation"]
+    text: str | None = None  # type = reply
+    escalated: bool = False
+    order: dict | None = None  # type = confirmation: what is going to be cancelled
+    reason: str | None = None
+    tools: list[str] = []
+    tokens: dict = {}
+
+
+def _to_output(r: TurnResult) -> TurnOut:
+    tools = [t["name"] for t in r.tools]
+    if isinstance(r, PendingConfirmation):
+        return TurnOut(type="confirmation", order=r.data.get("order"),
+                       reason=r.data.get("reason"), tools=tools)
+    return TurnOut(type="reply", text=r.text, escalated=r.escalated,
+                   tools=tools, tokens=r.tokens)
+
+
+# ---------- App ----------
+
+def create_app(
+    agent: Agent,
+    keys: dict[str, str],
+    observer: Any = None,
+    rate_limit_per_minute: int = 20,
+    clock: Callable[[], float] = time.monotonic,
+    checks: dict[str, Callable[[], None]] | None = None,
+    on_startup: list[Callable[[], None]] | None = None,
+) -> FastAPI:
+    """The pieces come in as parameters: tests pass an agent with a fake model.
+    `checks`: dependencies /health verifies (name → function that fails if it's down).
+    `on_startup`: warm-up tasks; they run in a thread, without delaying startup."""
+    in_progress = TurnsInProgress()
+    limiter = SellerRateLimiter(rate_limit_per_minute, clock)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        for task in on_startup or []:
+            threading.Thread(target=task, daemon=True).start()
+        yield
+        if observer is not None and hasattr(observer, "close"):
+            observer.close()  # send pending traces to Langfuse
+
+    app = FastAPI(title="Agente de soporte para vendedores", lifespan=lifespan)
+    bearer = HTTPBearer(auto_error=False)
+
+    def current_seller(cred: HTTPAuthorizationCredentials | None = Depends(bearer)) -> str:
+        seller = keys.get(hash_key(cred.credentials)) if cred else None
+        if seller is None:
+            raise HTTPException(401, "API key inválida o ausente.",
+                                headers={"WWW-Authenticate": "Bearer"})
+        return seller
+
+    def turn(
+        seller: str, thread_id: str, fn: Callable[[list | None], TurnResult],
+        confirmation: str | None = None,
+    ) -> TurnOut:
+        # The request's own handler: the score goes to ITS trace even with others in progress.
+        handler = observer.new_handler() if hasattr(observer, "new_handler") else None
+        try:
+            # First the conversation and then the quota: a 409 doesn't use
+            # quota (it never reached the LLM).
+            with in_progress.take(f"{seller}:{thread_id}"):
+                wait = limiter.register(seller)
+                if wait is not None:
+                    raise RateLimited(wait)
+                r = fn([handler] if handler is not None else None)
+        except ConversationBusy:
+            raise HTTPException(409, "Esta conversación ya está procesando otro mensaje. "
+                                     "Esperá la respuesta.") from None
+        except RateLimited as e:
+            raise HTTPException(429, "Demasiados pedidos. Probá de nuevo en un momento.",
+                                headers={"Retry-After": str(math.ceil(e.wait))}) from None
+        except Exception as e:  # noqa: BLE001 — an error doesn't bring the server down
+            log.warning("Error en el turno: %s: %s", type(e).__name__, str(e)[:200])
+            log.debug("Detalle", exc_info=True)
+            raise HTTPException(
+                503, "No pude procesar el mensaje ahora (modelo o servicio no "
+                     "disponible). Probá de nuevo en un momento.",
+            ) from e
+        if observer is not None and isinstance(r, Reply):
+            observer.record(r, confirmation, handler=handler)
+        return _to_output(r)
+
+    @app.get("/", include_in_schema=False)
+    def front() -> FileResponse:
+        """Web chat: the same API, from the browser (the seller enters the key)."""
+        return FileResponse(PAGE, headers={"Content-Security-Policy": CSP,
+                                           "X-Content-Type-Options": "nosniff"})
+
+    @app.get("/health")
+    def health() -> JSONResponse:
+        # Checks the dependencies, not just that the process answers: with the
+        # database down, the API can't serve and has to say so (503).
+        status = {}
+        for name, check in (checks or {}).items():
+            try:
+                check()
+                status[name] = "ok"
+            except Exception as e:  # noqa: BLE001
+                log.warning("Health: %s caído (%s)", name, type(e).__name__)
+                status[name] = "down"
+        ok = all(v == "ok" for v in status.values())
+        return JSONResponse({"ok": ok, **status}, status_code=200 if ok else 503)
+
+    @app.post("/conversations", status_code=201)
+    def new_conversation(seller: str = Depends(current_seller)) -> Conversation:
+        return Conversation(thread_id=uuid.uuid4().hex[:8])
+
+    @app.post("/conversations/{thread_id}/messages")
+    def message(body: MessageIn, thread_id: str = ThreadId,
+                seller: str = Depends(current_seller)) -> TurnOut:
+        # If a cancellation is waiting, run_turn returns it again:
+        # it has to be answered first at /confirmation.
+        return turn(seller, thread_id,
+                    lambda cb: agent.run_turn(seller, thread_id, body.text, callbacks=cb))
+
+    @app.post("/conversations/{thread_id}/confirmation")
+    def confirmation(body: ConfirmationIn, thread_id: str = ThreadId,
+                     seller: str = Depends(current_seller)) -> TurnOut:
+        if agent.pending_confirmation(seller, thread_id) is None:
+            raise HTTPException(409, "No hay ninguna cancelación esperando confirmación.")
+        answer = "s" if body.confirm else "n"
+        return turn(seller, thread_id,
+                    lambda cb: agent.resume(seller, thread_id, answer, callbacks=cb),
+                    answer)
+
+    return app
+
+
+def app_from_env() -> FastAPI:
+    """API composition root (uvicorn calls it with factory=True)."""
+    from dotenv import load_dotenv
+
+    from support_agent.graph import create_agent
+    from support_agent.observability import Observability
+    from support_agent.persistence import postgres_pool
+
+    load_dotenv()
+    logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(levelname)s %(name)s: %(message)s")
+    keys = keys_from_env()
+    if not keys:
+        raise ConfigError(
+            "Falta API_KEYS en el .env. Generá una con: "
+            "python -m support_agent.api key S-100"
+        )
+
+    obs = Observability.from_env()
+    agent = create_agent(callbacks=[])  # the Langfuse handler goes per request
+    pool = postgres_pool()  # the same pool as the agent (cached by URL)
+    checks = {"postgres": lambda: _ping(pool)} if pool is not None else {}
+    return create_app(agent, keys, obs,
+                      rate_limit_per_minute=int(os.getenv("RATE_LIMIT_PER_MINUTE", "20")),
+                      checks=checks,
+                      # The first policy question doesn't pay for computing the index.
+                      on_startup=[agent.policies.warm_up] if agent.policies else [])
+
+
+def _ping(pool) -> None:
+    with pool.connection(timeout=2) as conn:
+        conn.execute("SELECT 1")
+
+
+def main() -> None:
+    if sys.argv[1:2] == ["key"] and len(sys.argv) == 3:
+        seller, key = sys.argv[2], secrets.token_urlsafe(24)
+        print(f"Clave para {seller} (guardala; no se puede recuperar):\n  {key}")
+        print(f"Agregá a API_KEYS en el .env (separadas por coma):\n  {seller}:{hash_key(key)}")
+        return
+    import uvicorn
+
+    uvicorn.run("support_agent.api:app_from_env", factory=True,
+                host="0.0.0.0", port=int(os.getenv("PORT", "8000")))
+
+
+if __name__ == "__main__":
+    main()

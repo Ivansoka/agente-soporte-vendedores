@@ -5,55 +5,55 @@ flowchart TD
     START([START]) --> llm
     llm -->|"sin tool_calls"| END([END])
     llm -->|"tool_calls"| tools
-    llm -->|"demasiadas vueltas"| derivar
+    llm -->|"demasiadas vueltas"| escalate
     tools --> llm
-    derivar --> END
+    escalate --> END
 ```
 
 - **`llm`**: antepone el system prompt y llama al modelo con las tools.
 - **`tools`**: ejecuta las tools; los errores de dominio vuelven al LLM como mensaje, no rompen el grafo.
-- **`derivar`**: si el agente no resuelve en 5 vueltas, responde un mensaje fijo con ticket simulado.
+- **`escalate`**: si el agente no resuelve en 5 vueltas, responde un mensaje fijo con ticket simulado.
 - **`cancelar_orden`**: lee la orden, valida la regla de dominio, **pausa el grafo** (`interrupt`) para pedir confirmación y recién ahí escribe.
 
 Hexagonal liviana:
 
 ```
-src/agente_soporte/
-  dominio.py         reglas puras (cancelación, prioridad de preguntas, cálculo de métricas)
-  puertos.py         contratos MarketplaceClient y PolicyRetriever (Protocol)
+src/support_agent/
+  domain.py          reglas puras (cancelación, prioridad de preguntas, cálculo de métricas)
+  ports.py           contratos MarketplaceClient y PolicyRetriever (Protocol)
   marketplace.py     adaptador simulado (JSON en memoria) + reintentos y fallas simuladas
   marketplace_postgres.py  adaptador Postgres: mismo puerto, transacción con FOR UPDATE, idempotencia en tabla
   seed.py            carga/resetea los datos de ejemplo en Postgres
   tools.py           tools del agente (seller_id viene de la config, nunca del LLM)
-  grafo.py           grafo LangGraph + contrato Agente.run_turn / resume
-  politicas.py       adaptador RAG: embeddings de Gemini + similitud de coseno en memoria
-  modelos.py         fábrica multi-proveedor (Claude o Gemini según MODEL), embeddings y precios
-  observabilidad.py  Langfuse: sesión, usuario y scores por turno
-  metricas.py        reporte de métricas desde Langfuse (make metricas)
-  persistencia.py    memoria de conversaciones: Postgres si hay DATABASE_URL, si no en memoria
+  graph.py           grafo LangGraph + contrato Agent.run_turn / resume
+  policies.py        adaptador RAG: embeddings de Gemini + similitud de coseno en memoria
+  models.py          fábrica multi-proveedor (Claude o Gemini según MODEL), embeddings y precios
+  observability.py   Langfuse: sesión, usuario y scores por turno
+  metrics.py         reporte de métricas desde Langfuse (make metrics)
+  persistence.py     memoria de conversaciones: Postgres si hay DATABASE_URL, si no en memoria
   api.py             adaptador de entrada HTTP (FastAPI, API key por vendedor)
   web/index.html     chat web servido por la API
   cli.py             interfaz de terminal (rich)
 evals/               casos con el LLM real y su runner
 tests/               tests con modelo falso
 data/marketplace.json  datos de ejemplo (dos vendedores, órdenes, preguntas)
-data/politicas.json    6 políticas del marketplace
+data/policies.json     6 políticas del marketplace
 ```
 
 ## Dónde vive cada garantía
 
 | Garantía | Dónde | Por qué ahí |
 |---|---|---|
-| Los números son exactos | `calcular_metricas` en el dominio; el LLM solo los lee. Montos en `Decimal`, nunca `float` | Un LLM sumando montos se equivoca; `float` acumula errores de redondeo |
+| Los números son exactos | `compute_sales_metrics` en el dominio; el LLM solo los lee. Montos en `Decimal`, nunca `float` | Un LLM sumando montos se equivoca; `float` acumula errores de redondeo |
 | Un vendedor solo ve lo suyo | Tools + adaptador (`seller_id` de la sesión) | No depende del LLM |
 | Solo se cancela `new`/`paid` | Dominio | El LLM puede equivocarse; la regla no |
 | Confirmación antes de cancelar | `interrupt` dentro de `cancelar_orden` | Solo frena lo irreversible; ningún camino la saltea |
 | Una cancelación por paso | Guarda en `cancelar_orden` | Vale con cualquier proveedor |
 | Un vendedor no abre conversaciones ajenas | La memoria se guarda por `seller_id:thread_id` | Adivinar un ID no alcanza |
 | Un error inesperado no rompe la conversación | `run_turn` cierra los pedidos de tool que quedaron sin respuesta | Si no, la API rechaza el historial en cada turno siguiente |
-| Un turno a la vez por conversación (API) | `TurnosEnCurso`: el segundo mensaje recibe 409 | Dos turnos juntos competirían por el historial y la confirmación |
+| Un turno a la vez por conversación (API) | `TurnsInProgress`: el segundo mensaje recibe 409 | Dos turnos juntos competirían por el historial y la confirmación |
 | Un vendedor no agota la cuota del LLM | Rate limit por vendedor, ventana deslizante (429) | Un cliente con un bug o una clave filtrada no consume todo |
-| Sin loops infinitos | Arista `decidir` → `derivar` | Salida prolija, no excepción |
+| Sin loops infinitos | Arista `route` → `escalate` | Salida prolija, no excepción |
 | Dos cancelaciones a la vez no se pisan | Transacción con `SELECT … FOR UPDATE` | La segunda espera y ve la orden ya cancelada |
 | El LLM caído no corta el turno | Respaldos en orden (`with_fallbacks`), pocos reintentos y tope de 60 s | Ante un 503 responde otro modelo y la CLI lo avisa |
 | Se recupera solo si Postgres se reinicia | El pool verifica cada conexión antes de entregarla (`check_connection`) | Sin eso, las conexiones viejas (muertas) hacían fallar los primeros pedidos |
@@ -65,7 +65,7 @@ data/politicas.json    6 políticas del marketplace
 ## Búsqueda de políticas (RAG)
 
 - **Tool `buscar_politica`**: el modelo la usa solo cuando la pregunta es sobre reglas o plazos, no en cada mensaje.
-- **6 políticas** (`data/politicas.json`): cancelaciones, devoluciones, despacho, reclamos, preguntas y reputación. **Un fragmento por política**: son textos cortos y cada uno es una unidad de sentido.
+- **6 políticas** (`data/policies.json`): cancelaciones, devoluciones, despacho, reclamos, preguntas y reputación. **Un fragmento por política**: son textos cortos y cada uno es una unidad de sentido.
 - **Embeddings de Gemini** (`gemini-embedding-2`) y **similitud de coseno en memoria**: 6 documentos no justifican una base vectorial. La API calcula los vectores al arrancar, en segundo plano (sin demorar el arranque); la CLI, en la primera búsqueda.
 - **Umbral de relevancia 0,67**, calibrado con consultas reales: las que tienen política dieron 0,695–0,791; las que no, 0,510–0,639. Bajo el umbral, la tool devuelve "sin política" y el agente dice que no tiene esa información.
 - Si la API de embeddings falla, el agente lo explica; no se cae.

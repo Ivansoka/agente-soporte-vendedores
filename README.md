@@ -10,11 +10,11 @@ Requisito: **Docker**. Compose levanta Postgres y la app (Python y dependencias 
 
 ```bash
 cp .env.example .env     # completar GOOGLE_API_KEY (Gemini, gratis) y, opcional, Langfuse
-make api                 # chat web y API en http://localhost:8000 (necesita una clave: make clave)
+make api                 # chat web y API en http://localhost:8000 (necesita una clave: make key)
 make cli                 # o por consola
 make test                # tests (modelo falso, sin claves)
 make evals               # evals con el LLM real
-make metricas            # métricas desde Langfuse
+make metrics             # métricas desde Langfuse
 ```
 
 `make` muestra todos los atajos. Detalle (claves, API, curl, comandos sin `make`): [docs/uso.md](docs/uso.md).
@@ -28,9 +28,9 @@ flowchart TD
     START([START]) --> llm
     llm -->|"sin tool_calls"| END([END])
     llm -->|"tool_calls"| tools
-    llm -->|"demasiadas vueltas"| derivar
+    llm -->|"demasiadas vueltas"| escalate
     tools --> llm
-    derivar --> END
+    escalate --> END
 ```
 
 El modelo decide qué tool usar (`consultar_orden`, `preguntas_pendientes`, `cancelar_orden`, `metricas_ventas`, `buscar_politica`); las **reglas viven en el código**, no en el prompt. Arquitectura hexagonal liviana: dominio puro, puertos y adaptadores (marketplace simulado y Postgres, RAG), CLI y API como entradas. Detalle y tabla de garantías: [docs/arquitectura.md](docs/arquitectura.md).
@@ -41,7 +41,7 @@ El modelo decide qué tool usar (`consultar_orden`, `preguntas_pendientes`, `can
 2. **La confirmación vive en `cancelar_orden`** (`interrupt`): ningún camino escribe sin un "sí" del vendedor; en la API es un endpoint aparte.
 3. **El `seller_id` lo pone el sistema** (config del run, API key), nunca el LLM: no se puede alucinar ni inyectar.
 4. **Reglas y números en el dominio:** qué se puede cancelar, métricas exactas (`Decimal`); el LLM explica, no calcula.
-5. **Errores con salida prolija:** errores de dominio vuelven al LLM para explicarlos; límite de vueltas → derivar a humano; modelo caído → respaldo.
+5. **Errores con salida prolija:** errores de dominio vuelven al LLM para explicarlos; límite de vueltas → derivar a humano (nodo `escalate`); modelo caído → respaldo.
 6. **RAG con umbral calibrado:** bajo el umbral dice "no tengo esa información" en vez de inventar.
 7. **Tests vs evals:** el diseño se prueba con un modelo falso; el comportamiento del LLM real, con 12 evals que miran el estado final.
 8. **Observabilidad en el borde:** una traza por turno y scores por resultado; métricas técnicas, de comportamiento y de negocio con umbrales: [docs/metricas.md](docs/metricas.md).

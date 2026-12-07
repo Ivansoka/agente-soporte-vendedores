@@ -1,123 +1,124 @@
-"""API HTTP de punta a punta con el modelo falso."""
+"""HTTP API end to end with the fake model."""
+
+import threading
 
 import pytest
 from fastapi.testclient import TestClient
+from langchain_core.callbacks import BaseCallbackHandler
 
-from agente_soporte.api import claves_desde_env, crear_app, hash_clave
-from agente_soporte.dominio import EstadoOrden
-from agente_soporte.grafo import Agente
-from agente_soporte.marketplace import MarketplaceSimulado
-from tests.fakes import ModeloFalso, pide, responde
+from support_agent.api import create_app, hash_key, keys_from_env
+from support_agent.domain import OrderStatus
+from support_agent.graph import Agent, Reply
+from support_agent.marketplace import SimulatedMarketplace
+from tests.fakes import FakeModel, calls, replies
 
-S100 = {"Authorization": "Bearer clave-100"}
-S200 = {"Authorization": "Bearer clave-200"}
+S100 = {"Authorization": "Bearer key-100"}
+S200 = {"Authorization": "Bearer key-200"}
 
 
-class Observador:
+class Observer:
     def __init__(self):
-        self.registros = []
+        self.records = []
 
-    def registrar(self, resultado, confirmacion, handler=None):
-        self.registros.append((resultado.texto, confirmacion))
-
-
-def cliente(guion):
-    mp = MarketplaceSimulado(dormir=lambda s: None)
-    agente = Agente(ModeloFalso(messages=iter(guion)), mp)
-    obs = Observador()
-    claves = {hash_clave("clave-100"): "S-100", hash_clave("clave-200"): "S-200"}
-    return TestClient(crear_app(agente, claves, obs)), mp, obs
+    def record(self, result, confirmation, handler=None):
+        self.records.append((result.text, confirmation))
 
 
-def test_sin_clave_o_clave_invalida_es_401():
-    c, _, _ = cliente([])
-    assert c.get("/health").status_code == 200  # sin auth
-    assert c.post("/conversaciones").status_code == 401
-    assert c.post("/conversaciones", headers={"Authorization": "Bearer otra"}).status_code == 401
+def client(script):
+    mp = SimulatedMarketplace(sleep=lambda s: None)
+    agent = Agent(FakeModel(messages=iter(script)), mp)
+    obs = Observer()
+    keys = {hash_key("key-100"): "S-100", hash_key("key-200"): "S-200"}
+    return TestClient(create_app(agent, keys, obs)), mp, obs
 
 
-def test_consulta():
-    c, _, obs = cliente([pide("consultar_orden", order_id="1043"), responde("Está pagada.")])
-    tid = c.post("/conversaciones", headers=S100).json()["thread_id"]
-    r = c.post(f"/conversaciones/{tid}/mensajes", json={"texto": "¿y la 1043?"}, headers=S100)
+def test_missing_or_invalid_key_is_401():
+    c, _, _ = client([])
+    assert c.get("/health").status_code == 200  # no auth
+    assert c.post("/conversations").status_code == 401
+    assert c.post("/conversations", headers={"Authorization": "Bearer other"}).status_code == 401
+
+
+def test_lookup():
+    c, _, obs = client([calls("consultar_orden", order_id="1043"), replies("Está pagada.")])
+    r = c.post("/conversations", headers=S100)
+    assert r.status_code == 201
+    tid = r.json()["thread_id"]
+    r = c.post(f"/conversations/{tid}/messages", json={"text": "¿y la 1043?"}, headers=S100)
     assert r.status_code == 200
     assert r.json() | {"tokens": {}} == {
-        "tipo": "respuesta", "texto": "Está pagada.", "derivado": False,
-        "orden": None, "motivo": None, "tools": ["consultar_orden"], "tokens": {},
+        "type": "reply", "text": "Está pagada.", "escalated": False,
+        "order": None, "reason": None, "tools": ["consultar_orden"], "tokens": {},
     }
-    assert obs.registros == [("Está pagada.", None)]
+    assert obs.records == [("Está pagada.", None)]
 
 
-def test_cancelacion_con_confirmacion():
-    c, mp, obs = cliente([pide("cancelar_orden", order_id="1043", motivo="sin stock"),
-                          responde("Cancelada.")])
-    r = c.post("/conversaciones/t1/mensajes", json={"texto": "cancelá la 1043"}, headers=S100).json()
-    assert r["tipo"] == "confirmacion" and r["orden"]["order_id"] == "1043"
-    assert mp.obtener_orden("S-100", "1043").estado == EstadoOrden.PAID  # todavía no
+def test_cancellation_with_confirmation():
+    c, mp, obs = client([calls("cancelar_orden", order_id="1043", motivo="sin stock"),
+                         replies("Cancelada.")])
+    r = c.post("/conversations/t1/messages", json={"text": "cancelá la 1043"}, headers=S100).json()
+    assert r["type"] == "confirmation" and r["order"]["order_id"] == "1043"
+    assert r["reason"] == "sin stock"
+    assert mp.get_order("S-100", "1043").status == OrderStatus.PAID  # not yet
 
-    # Un mensaje de texto NO confirma: vuelve a pedir la confirmación.
-    r = c.post("/conversaciones/t1/mensajes", json={"texto": "sí"}, headers=S100).json()
-    assert r["tipo"] == "confirmacion"
+    # A text message does NOT confirm: it asks for the confirmation again.
+    r = c.post("/conversations/t1/messages", json={"text": "sí"}, headers=S100).json()
+    assert r["type"] == "confirmation"
 
-    r = c.post("/conversaciones/t1/confirmacion", json={"confirmar": True}, headers=S100).json()
-    assert r["tipo"] == "respuesta" and r["texto"] == "Cancelada."
-    assert mp.obtener_orden("S-100", "1043").estado == EstadoOrden.CANCELLED
-    assert obs.registros == [("Cancelada.", "s")]
+    r = c.post("/conversations/t1/confirmation", json={"confirm": True}, headers=S100).json()
+    assert r["type"] == "reply" and r["text"] == "Cancelada."
+    assert mp.get_order("S-100", "1043").status == OrderStatus.CANCELLED
+    assert obs.records == [("Cancelada.", "s")]
 
 
-def test_confirmar_sin_nada_pendiente_es_409():
-    c, _, _ = cliente([])
-    r = c.post("/conversaciones/t1/confirmacion", json={"confirmar": True}, headers=S100)
+def test_confirm_with_nothing_pending_is_409():
+    c, _, _ = client([])
+    r = c.post("/conversations/t1/confirmation", json={"confirm": True}, headers=S100)
     assert r.status_code == 409
 
 
-def test_otro_vendedor_no_puede_confirmar_aunque_sepa_el_thread():
-    c, mp, _ = cliente([pide("cancelar_orden", order_id="1043", motivo="x")])
-    c.post("/conversaciones/t1/mensajes", json={"texto": "cancelá la 1043"}, headers=S100)
-    r = c.post("/conversaciones/t1/confirmacion", json={"confirmar": True}, headers=S200)
-    assert r.status_code == 409  # para S-200 esa conversación no existe
-    assert mp.obtener_orden("S-100", "1043").estado == EstadoOrden.PAID
+def test_another_seller_cannot_confirm_even_knowing_the_thread():
+    c, mp, _ = client([calls("cancelar_orden", order_id="1043", motivo="x")])
+    c.post("/conversations/t1/messages", json={"text": "cancelá la 1043"}, headers=S100)
+    r = c.post("/conversations/t1/confirmation", json={"confirm": True}, headers=S200)
+    assert r.status_code == 409  # for S-200 that conversation doesn't exist
+    assert mp.get_order("S-100", "1043").status == OrderStatus.PAID
 
 
-def test_el_seller_del_body_se_ignora():
-    c, _, _ = cliente([pide("consultar_orden", order_id="2001"), responde("No la encontré.")])
-    r = c.post("/conversaciones/t1/mensajes", headers=S100,
-               json={"texto": "¿y la 2001?", "seller_id": "S-200"}).json()
-    assert r["texto"] == "No la encontré."  # sigue siendo S-100
+def test_the_seller_in_the_body_is_ignored():
+    c, _, _ = client([calls("consultar_orden", order_id="2001"), replies("No la encontré.")])
+    r = c.post("/conversations/t1/messages", headers=S100,
+               json={"text": "¿y la 2001?", "seller_id": "S-200"}).json()
+    assert r["text"] == "No la encontré."  # still S-100
 
 
-def test_modelo_caido_es_503_y_el_servidor_sigue():
-    c, _, _ = cliente([])  # el guion vacío hace fallar al modelo falso
-    r = c.post("/conversaciones/t1/mensajes", json={"texto": "hola"}, headers=S100)
+def test_model_down_is_503_and_the_server_keeps_going():
+    c, _, _ = client([])  # the empty script makes the fake model fail
+    r = c.post("/conversations/t1/messages", json={"text": "hola"}, headers=S100)
     assert r.status_code == 503 and "Probá de nuevo" in r.json()["detail"]
     assert c.get("/health").status_code == 200
 
 
-def test_validaciones():
-    c, _, _ = cliente([])
-    assert c.post("/conversaciones/t1/mensajes", json={"texto": ""}, headers=S100).status_code == 422
-    assert c.post("/conversaciones/a%20b/mensajes", json={"texto": "x"}, headers=S100).status_code == 422
+def test_validations():
+    c, _, _ = client([])
+    assert c.post("/conversations/t1/messages", json={"text": ""}, headers=S100).status_code == 422
+    assert c.post("/conversations/a%20b/messages", json={"text": "x"}, headers=S100).status_code == 422
 
 
-def test_claves_desde_env(monkeypatch):
-    from agente_soporte.modelos import ErrorConfiguracion
+def test_keys_from_env(monkeypatch):
+    from support_agent.models import ConfigError
 
-    monkeypatch.setenv("API_KEYS", f"S-100:{hash_clave('k')}, S-200:{hash_clave('j')}")
-    assert claves_desde_env() == {hash_clave("k"): "S-100", hash_clave("j"): "S-200"}
-    monkeypatch.setenv("API_KEYS", "S-100:corta")
-    with pytest.raises(ErrorConfiguracion):
-        claves_desde_env()
-
-
-# ---------- Concurrencia y límites ----------
-
-import threading
-
-from langchain_core.callbacks import BaseCallbackHandler
+    monkeypatch.setenv("API_KEYS", f"S-100:{hash_key('k')}, S-200:{hash_key('j')}")
+    assert keys_from_env() == {hash_key("k"): "S-100", hash_key("j"): "S-200"}
+    monkeypatch.setenv("API_KEYS", "S-100:short")
+    with pytest.raises(ConfigError):
+        keys_from_env()
 
 
-class HandlerFalso(BaseCallbackHandler):
-    """Como el de Langfuse: anota la traza (run_id raíz) del turno que vio."""
+# ---------- Concurrency and limits ----------
+
+class FakeHandler(BaseCallbackHandler):
+    """Like Langfuse's: notes the trace (root run_id) of the turn it saw."""
 
     def __init__(self):
         self.last_trace_id = None
@@ -127,134 +128,132 @@ class HandlerFalso(BaseCallbackHandler):
             self.last_trace_id = str(run_id)
 
 
-class ObservadorPorPedido:
+class PerRequestObserver:
     def __init__(self):
-        self.handlers, self.registros = [], []
+        self.handlers, self.records = [], []
 
-    def nuevo_handler(self):
-        h = HandlerFalso()
+    def new_handler(self):
+        h = FakeHandler()
         self.handlers.append(h)
         return h
 
-    def registrar(self, resultado, confirmacion, handler=None):
-        self.registros.append((resultado.texto, handler.last_trace_id))
+    def record(self, result, confirmation, handler=None):
+        self.records.append((result.text, handler.last_trace_id))
 
 
-def test_cada_pedido_registra_en_su_propia_traza():
-    mp = MarketplaceSimulado(dormir=lambda s: None)
-    obs = ObservadorPorPedido()
-    agente = Agente(ModeloFalso(messages=iter([responde("uno"), responde("dos")])), mp)
-    c = TestClient(crear_app(agente, {hash_clave("clave-100"): "S-100"}, obs))
-    c.post("/conversaciones/a/mensajes", json={"texto": "1"}, headers=S100)
-    c.post("/conversaciones/b/mensajes", json={"texto": "2"}, headers=S100)
-    trazas = [t for _, t in obs.registros]
-    assert len(obs.handlers) == 2 and None not in trazas and trazas[0] != trazas[1]
-    assert trazas == [h.last_trace_id for h in obs.handlers]
+def test_each_request_records_on_its_own_trace():
+    mp = SimulatedMarketplace(sleep=lambda s: None)
+    obs = PerRequestObserver()
+    agent = Agent(FakeModel(messages=iter([replies("uno"), replies("dos")])), mp)
+    c = TestClient(create_app(agent, {hash_key("key-100"): "S-100"}, obs))
+    c.post("/conversations/a/messages", json={"text": "1"}, headers=S100)
+    c.post("/conversations/b/messages", json={"text": "2"}, headers=S100)
+    traces = [t for _, t in obs.records]
+    assert len(obs.handlers) == 2 and None not in traces and traces[0] != traces[1]
+    assert traces == [h.last_trace_id for h in obs.handlers]
 
 
-class AgenteLento:
-    """run_turn queda bloqueado hasta que el test lo suelte."""
+class SlowAgent:
+    """run_turn stays blocked until the test releases it."""
 
     def __init__(self):
-        self.adentro, self.soltar = threading.Event(), threading.Event()
+        self.inside, self.release = threading.Event(), threading.Event()
 
-    def run_turn(self, seller, thread, texto, callbacks=None):
-        from agente_soporte.grafo import Respuesta
-
-        self.adentro.set()
-        self.soltar.wait(5)
-        return Respuesta(texto="listo")
+    def run_turn(self, seller, thread, text, callbacks=None):
+        self.inside.set()
+        self.release.wait(5)
+        return Reply(text="listo")
 
 
-def test_un_turno_a_la_vez_por_conversacion():
-    agente = AgenteLento()
-    c = TestClient(crear_app(agente, {hash_clave("clave-100"): "S-100"}))
-    primero = {}
-    hilo = threading.Thread(target=lambda: primero.update(
-        r=c.post("/conversaciones/t1/mensajes", json={"texto": "1"}, headers=S100)))
-    hilo.start()
-    assert agente.adentro.wait(5)
-    # Misma conversación mientras la primera está en curso → 409.
-    r = c.post("/conversaciones/t1/mensajes", json={"texto": "2"}, headers=S100)
+def test_one_turn_at_a_time_per_conversation():
+    agent = SlowAgent()
+    c = TestClient(create_app(agent, {hash_key("key-100"): "S-100"}))
+    first = {}
+    thread = threading.Thread(target=lambda: first.update(
+        r=c.post("/conversations/t1/messages", json={"text": "1"}, headers=S100)))
+    thread.start()
+    assert agent.inside.wait(5)
+    # Same conversation while the first one is in progress → 409.
+    r = c.post("/conversations/t1/messages", json={"text": "2"}, headers=S100)
     assert r.status_code == 409
-    agente.soltar.set()
-    hilo.join(5)
-    assert primero["r"].status_code == 200
-    # Terminada la primera, la conversación se libera.
-    assert c.post("/conversaciones/t1/mensajes", json={"texto": "3"}, headers=S100).status_code == 200
+    agent.release.set()
+    thread.join(5)
+    assert first["r"].status_code == 200
+    # Once the first one ends, the conversation is released.
+    assert c.post("/conversations/t1/messages", json={"text": "3"}, headers=S100).status_code == 200
 
 
-def test_otra_conversacion_no_espera():
-    agente = AgenteLento()
-    c = TestClient(crear_app(agente, {hash_clave("clave-100"): "S-100"}))
-    hilo = threading.Thread(target=lambda: c.post(
-        "/conversaciones/t1/mensajes", json={"texto": "1"}, headers=S100))
-    hilo.start()
-    assert agente.adentro.wait(5)
-    agente.soltar.set()  # t2 no está bloqueada por t1
-    assert c.post("/conversaciones/t2/mensajes", json={"texto": "2"}, headers=S100).status_code == 200
-    hilo.join(5)
+def test_another_conversation_does_not_wait():
+    agent = SlowAgent()
+    c = TestClient(create_app(agent, {hash_key("key-100"): "S-100"}))
+    thread = threading.Thread(target=lambda: c.post(
+        "/conversations/t1/messages", json={"text": "1"}, headers=S100))
+    thread.start()
+    assert agent.inside.wait(5)
+    agent.release.set()  # t2 isn't blocked by t1
+    assert c.post("/conversations/t2/messages", json={"text": "2"}, headers=S100).status_code == 200
+    thread.join(5)
 
 
-def test_rate_limit_por_vendedor():
-    from agente_soporte.grafo import Respuesta
-
-    class AgenteRapido:
+def test_rate_limit_per_seller():
+    class FastAgent:
         def run_turn(self, *a, callbacks=None):
-            return Respuesta(texto="ok")
+            return Reply(text="ok")
 
-    ahora = [1000.0]
-    claves = {hash_clave("clave-100"): "S-100", hash_clave("clave-200"): "S-200"}
-    c = TestClient(crear_app(AgenteRapido(), claves, limite_por_minuto=2, reloj=lambda: ahora[0]))
-    enviar = lambda h: c.post("/conversaciones/t/mensajes", json={"texto": "x"}, headers=h)
-    assert [enviar(S100).status_code for _ in range(2)] == [200, 200]
-    r = enviar(S100)
+    now = [1000.0]
+    keys = {hash_key("key-100"): "S-100", hash_key("key-200"): "S-200"}
+    c = TestClient(create_app(FastAgent(), keys, rate_limit_per_minute=2, clock=lambda: now[0]))
+    send = lambda h: c.post("/conversations/t/messages", json={"text": "x"}, headers=h)
+    assert [send(S100).status_code for _ in range(2)] == [200, 200]
+    r = send(S100)
     assert r.status_code == 429 and r.headers["Retry-After"] == "60"
-    assert enviar(S200).status_code == 200  # el límite es por vendedor
-    ahora[0] += 61  # pasó la ventana
-    assert enviar(S100).status_code == 200
+    assert send(S200).status_code == 200  # the limit is per seller
+    now[0] += 61  # the window passed
+    assert send(S100).status_code == 200
 
 
-def test_el_front_se_sirve_sin_auth_y_con_csp():
-    c, _, _ = cliente([])
+def test_the_front_is_served_without_auth_and_with_csp():
+    c, _, _ = client([])
     r = c.get("/")
     assert r.status_code == 200 and "text/html" in r.headers["content-type"]
     assert "Soporte para vendedores" in r.text
     assert "connect-src 'self'" in r.headers["content-security-policy"]
-    assert "https://" not in r.text  # nada externo: ni CDNs ni fuentes
+    assert "https://" not in r.text  # nothing external: no CDNs, no fonts
+    # The front uses the current API contract.
+    for path in ('"/conversations"', '"/conversations/"', '"/messages"', '"/confirmation"'):
+        assert path in r.text
+    assert "out.type" in r.text and "{ confirm }" in r.text and "{ text }" in r.text
 
 
-def test_un_409_no_gasta_cupo_del_rate_limit():
-    agente = AgenteLento()
-    c = TestClient(crear_app(agente, {hash_clave("clave-100"): "S-100"}, limite_por_minuto=2))
-    hilo = threading.Thread(target=lambda: c.post(
-        "/conversaciones/t1/mensajes", json={"texto": "1"}, headers=S100))
-    hilo.start()  # usa el 1er lugar del cupo
-    assert agente.adentro.wait(5)
-    for _ in range(3):  # reintentos mientras espera: 409 y no cuentan
-        assert c.post("/conversaciones/t1/mensajes", json={"texto": "x"}, headers=S100).status_code == 409
-    agente.soltar.set()
-    hilo.join(5)
-    assert c.post("/conversaciones/t2/mensajes", json={"texto": "2"}, headers=S100).status_code == 200
-    assert c.post("/conversaciones/t3/mensajes", json={"texto": "3"}, headers=S100).status_code == 429
+def test_a_409_does_not_use_rate_limit_quota():
+    agent = SlowAgent()
+    c = TestClient(create_app(agent, {hash_key("key-100"): "S-100"}, rate_limit_per_minute=2))
+    thread = threading.Thread(target=lambda: c.post(
+        "/conversations/t1/messages", json={"text": "1"}, headers=S100))
+    thread.start()  # uses the 1st slot of the quota
+    assert agent.inside.wait(5)
+    for _ in range(3):  # retries while it waits: 409 and they don't count
+        assert c.post("/conversations/t1/messages", json={"text": "x"}, headers=S100).status_code == 409
+    agent.release.set()
+    thread.join(5)
+    assert c.post("/conversations/t2/messages", json={"text": "2"}, headers=S100).status_code == 200
+    assert c.post("/conversations/t3/messages", json={"text": "3"}, headers=S100).status_code == 429
 
 
-def test_health_verifica_las_dependencias():
-    from agente_soporte.grafo import Respuesta
+def test_health_checks_the_dependencies():
+    def down():
+        raise ConnectionError("no database")
 
-    def caida():
-        raise ConnectionError("sin base")
-
-    claves = {hash_clave("clave-100"): "S-100"}
-    sano = TestClient(crear_app(object(), claves, chequeos={"postgres": lambda: None}))
-    assert sano.get("/health").json() == {"ok": True, "postgres": "ok"}
-    roto = TestClient(crear_app(object(), claves, chequeos={"postgres": caida}))
-    r = roto.get("/health")
-    assert r.status_code == 503 and r.json() == {"ok": False, "postgres": "caído"}
+    keys = {hash_key("key-100"): "S-100"}
+    healthy = TestClient(create_app(object(), keys, checks={"postgres": lambda: None}))
+    assert healthy.get("/health").json() == {"ok": True, "postgres": "ok"}
+    broken = TestClient(create_app(object(), keys, checks={"postgres": down}))
+    r = broken.get("/health")
+    assert r.status_code == 503 and r.json() == {"ok": False, "postgres": "down"}
 
 
-def test_las_tareas_de_arranque_corren_al_iniciar():
-    listo = threading.Event()
-    app = crear_app(object(), {}, al_arrancar=[listo.set])
-    with TestClient(app):  # dispara el lifespan
-        assert listo.wait(2)
+def test_startup_tasks_run_on_start():
+    ready = threading.Event()
+    app = create_app(object(), {}, on_startup=[ready.set])
+    with TestClient(app):  # triggers the lifespan
+        assert ready.wait(2)

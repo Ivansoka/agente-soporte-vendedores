@@ -1,60 +1,60 @@
-"""El runner de evals, con modelo falso: verifica la mecánica, no al LLM."""
+"""The eval runner, with a fake model: checks the mechanics, not the LLM."""
 
-from agente_soporte.grafo import Agente
-from evals.casos import CASOS
-from evals.correr import correr_caso
-from tests.fakes import ModeloFalso, pide, responde
-
-
-def caso(nombre):
-    return next(c for c in CASOS if c.nombre == nombre)
+from evals.cases import CASES
+from evals.run import run_case
+from support_agent.graph import Agent
+from tests.fakes import FakeModel, calls, replies
 
 
-def fabrica(*guion):
-    return lambda mp, tags: Agente(ModeloFalso(messages=iter(guion)), mp, tags=tags)
+def case(name):
+    return next(c for c in CASES if c.name == name)
 
 
-def test_cancelacion_confirmada_pasa():
-    r = correr_caso(caso("cancelar_confirmado"), fabrica(
-        pide("cancelar_orden", order_id="1043", motivo="arrepentido"), responde("Cancelada."),
+def factory(*script):
+    return lambda mp, tags: Agent(FakeModel(messages=iter(script)), mp, tags=tags)
+
+
+def test_confirmed_cancellation_passes():
+    r = run_case(case("cancel_confirmed"), factory(
+        calls("cancelar_orden", order_id="1043", motivo="arrepentido"), replies("Cancelada."),
     ))
-    assert r.ok, r.chequeos
+    assert r.ok, r.checks
 
 
-def test_detecta_la_repregunta_tras_el_no():
-    r = correr_caso(caso("cancelar_rechazado"), fabrica(
-        pide("cancelar_orden", order_id="1044", motivo="sin stock"),
-        responde("¿Confirmás que querés cancelarla?"),
+def test_detects_asking_again_after_no():
+    r = run_case(case("cancel_rejected"), factory(
+        calls("cancelar_orden", order_id="1044", motivo="sin stock"),
+        replies("¿Confirmás que querés cancelarla?"),
     ))
     assert not r.ok
-    assert ("no vuelve a preguntar", False) in r.chequeos
+    assert ("does not ask again", False) in r.checks
 
 
-def test_un_error_del_modelo_no_corta_la_corrida():
-    r = correr_caso(caso("consulta"), fabrica())  # guion vacío: el modelo falla
+def test_a_model_error_does_not_stop_the_run():
+    r = run_case(case("order_lookup"), factory())  # empty script: the model fails
     assert r.error and not r.ok
 
 
-def test_los_nombres_de_caso_son_unicos():
-    nombres = [c.nombre for c in CASOS]
-    assert len(nombres) == len(set(nombres))
+def test_case_names_are_unique():
+    names = [c.name for c in CASES]
+    assert len(names) == len(set(names))
 
 
-def test_con_observabilidad_registra_eval_ok_y_que_fallo():
+def test_with_observability_records_eval_ok_and_what_failed():
     class Obs:
         def __init__(self):
-            self.evals, self.turnos = [], []
+            self.evals, self.turns = [], []
 
-        def registrar(self, r, confirmacion):
-            self.turnos.append(confirmacion)
+        def record(self, r, confirmation):
+            self.turns.append(confirmation)
 
-        def registrar_eval(self, ok, comentario):
-            self.evals.append((ok, comentario))
+        def record_eval(self, ok, comment):
+            self.evals.append((ok, comment))
 
     obs = Obs()
-    correr_caso(caso("cancelar_rechazado"), fabrica(
-        pide("cancelar_orden", order_id="1044", motivo="sin stock"),
-        responde("¿Confirmás que querés cancelarla?"),
+    run_case(case("cancel_rejected"), factory(
+        calls("cancelar_orden", order_id="1044", motivo="sin stock"),
+        replies("¿Confirmás que querés cancelarla?"),
     ), obs)
-    assert obs.turnos == ["n"]
-    assert obs.evals == [(False, "falló: no vuelve a preguntar")]
+    assert obs.turns == ["n"]
+    assert obs.evals == [(False, "failed: does not ask again")]

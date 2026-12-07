@@ -1,9 +1,9 @@
 import pytest
 
-from agente_soporte.marketplace import MarketplaceSimulado
+from support_agent.marketplace import SimulatedMarketplace
 
 
 @pytest.fixture
 def mp():
-    """Marketplace simulado sin fallas y sin esperas reales."""
-    return MarketplaceSimulado(dormir=lambda s: None)
+    """Simulated marketplace without faults and without real waits."""
+    return SimulatedMarketplace(sleep=lambda s: None)

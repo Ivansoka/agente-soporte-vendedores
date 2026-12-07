@@ -1,7 +1,7 @@
 [project]
-name = "agente-soporte"
+name = "support-agent"
 version = "0.1.0"
-description = "Agente de soporte para vendedores de e-commerce (LangGraph + Langfuse)"
+description = "Support agent for e-commerce sellers (LangGraph + Langfuse)"
 requires-python = ">=3.10"
 dependencies = [
     "langgraph",
@@ -22,14 +22,14 @@ dependencies = [
 dev = ["pytest"]
 
 [project.scripts]
-agente-soporte = "agente_soporte.cli:main"
+support-agent = "support_agent.cli:main"
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/agente_soporte"]
+packages = ["src/support_agent"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

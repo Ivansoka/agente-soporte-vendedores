@@ -1,235 +1,242 @@
 import os
 import random
 import threading
+from datetime import datetime, timezone
 
 import pytest
 
-from agente_soporte.dominio import (
-    EstadoOrden,
-    MarketplaceNoDisponible,
-    OrdenNoEncontrada,
-    TransicionInvalida,
+from support_agent.domain import (
+    InvalidTransition,
+    MarketplaceUnavailable,
+    OrderNotFound,
+    OrderStatus,
 )
-from agente_soporte.puertos import MarketplaceClient
-from agente_soporte.marketplace import (
-    Fallas,
-    MarketplaceSimulado,
-    PoliticaReintentos,
-    TimeoutMarketplace,
-    con_reintentos,
+from support_agent.marketplace import (
+    Faults,
+    MarketplaceTimeout,
+    RetryPolicy,
+    SimulatedMarketplace,
+    with_retries,
 )
+from support_agent.ports import MarketplaceClient
 
 
-class Reloj:
-    """Registra las esperas en vez de dormir: tests instantáneos."""
+class Clock:
+    """Records the waits instead of sleeping: instant tests."""
 
     def __init__(self):
-        self.esperas: list[float] = []
+        self.waits: list[float] = []
 
     def __call__(self, s: float) -> None:
-        self.esperas.append(s)
+        self.waits.append(s)
 
 
-ESQUEMA_TEST = "marketplace_test"  # aparte: los tests no pisan los datos de la app
+TEST_SCHEMA = "marketplace_test"  # separate: tests don't overwrite the app's data
 
 
-@pytest.fixture(params=["simulado", "postgres"])
-def cliente(request):
-    """Fábrica de adaptadores. Cada test de contrato corre contra los DOS:
-    si pasan ambos, se pueden intercambiar sin tocar el resto (hexagonal)."""
+@pytest.fixture(params=["simulated", "postgres"])
+def client(request):
+    """Adapter factory. Every contract test runs against BOTH:
+    if both pass, they can be swapped without touching the rest (hexagonal)."""
     if request.param == "postgres":
         if not os.getenv("DATABASE_URL"):
-            pytest.skip("sin DATABASE_URL")
-        from agente_soporte.marketplace_postgres import MarketplacePostgres
-        from agente_soporte.persistencia import pool_postgres
+            pytest.skip("no DATABASE_URL")
+        from support_agent.marketplace_postgres import MarketplacePostgres
+        from support_agent.persistence import postgres_pool
 
-        base = MarketplacePostgres(pool_postgres(), esquema=ESQUEMA_TEST)
-        base.crear_tablas()
-        base.sembrar()  # cada test arranca con los datos de ejemplo
+        base = MarketplacePostgres(postgres_pool(), schema=TEST_SCHEMA)
+        base.create_tables()
+        base.seed()  # every test starts with the sample data
 
-    def crear(*programadas: str, intentos: int = 3):
-        reloj = Reloj()
-        kw = dict(fallas=Fallas(programadas=list(programadas)),
-                  reintentos=PoliticaReintentos(intentos=intentos), dormir=reloj)
-        if request.param == "simulado":
-            return MarketplaceSimulado(**kw), reloj
-        return MarketplacePostgres(pool_postgres(), esquema=ESQUEMA_TEST, **kw), reloj
+    def make(*scheduled: str, attempts: int = 3):
+        clock = Clock()
+        kw = dict(faults=Faults(scheduled=list(scheduled)),
+                  retries=RetryPolicy(attempts=attempts), sleep=clock)
+        if request.param == "simulated":
+            return SimulatedMarketplace(**kw), clock
+        return MarketplacePostgres(postgres_pool(), schema=TEST_SCHEMA, **kw), clock
 
-    return crear
-
-
-def test_cumple_el_puerto(cliente):
-    mp: MarketplaceClient = cliente()[0]  # chequeo estructural (Protocol)
-    assert mp.obtener_orden("S-100", "1043").id == "1043"
+    return make
 
 
-# ---------- Aislamiento ----------
-
-def test_orden_de_otro_vendedor_es_no_encontrada(cliente):
-    mp, _ = cliente()
-    with pytest.raises(OrdenNoEncontrada):
-        mp.obtener_orden("S-100", "2001")  # la 2001 es de S-200
+def test_fulfills_the_port(client):
+    mp: MarketplaceClient = client()[0]  # structural check (Protocol)
+    assert mp.get_order("S-100", "1043").id == "1043"
 
 
-def test_ajena_e_inexistente_dan_el_mismo_mensaje(cliente):
-    mp, _ = cliente()
-    with pytest.raises(OrdenNoEncontrada) as ajena:
-        mp.obtener_orden("S-100", "2001")
-    with pytest.raises(OrdenNoEncontrada) as inexistente:
-        mp.obtener_orden("S-100", "9999")
-    assert str(ajena.value).replace("2001", "X") == str(inexistente.value).replace("9999", "X")
+# ---------- Isolation ----------
+
+def test_another_sellers_order_is_not_found(client):
+    mp, _ = client()
+    with pytest.raises(OrderNotFound):
+        mp.get_order("S-100", "2001")  # 2001 belongs to S-200
 
 
-def test_no_se_puede_cancelar_una_orden_ajena(cliente):
-    mp, _ = cliente()
-    with pytest.raises(OrdenNoEncontrada):
-        mp.cancelar_orden("S-100", "2001", "test", idempotency_key="k1")
-    assert mp.obtener_orden("S-200", "2001").estado == EstadoOrden.PAID
+def test_foreign_and_nonexistent_give_the_same_message(client):
+    mp, _ = client()
+    with pytest.raises(OrderNotFound) as foreign:
+        mp.get_order("S-100", "2001")
+    with pytest.raises(OrderNotFound) as nonexistent:
+        mp.get_order("S-100", "9999")
+    assert str(foreign.value).replace("2001", "X") == str(nonexistent.value).replace("9999", "X")
 
 
-def test_preguntas_solo_del_vendedor_y_sin_respondidas(cliente):
-    mp, _ = cliente()
-    ids = [p.id for p in mp.preguntas_pendientes("S-100", limit=10)]
-    assert "Q-601" not in ids  # de S-200
-    assert "Q-504" not in ids  # respondida
-    assert ids == ["Q-502", "Q-503", "Q-501", "Q-505"]  # más viejas primero
+def test_cannot_cancel_a_foreign_order(client):
+    mp, _ = client()
+    with pytest.raises(OrderNotFound):
+        mp.cancel_order("S-100", "2001", "test", idempotency_key="k1")
+    assert mp.get_order("S-200", "2001").status == OrderStatus.PAID
 
 
-def test_preguntas_respeta_el_limite(cliente):
-    mp, _ = cliente()
-    assert len(mp.preguntas_pendientes("S-100", limit=2)) == 2
+def test_questions_only_from_the_seller_and_unanswered(client):
+    mp, _ = client()
+    ids = [q.id for q in mp.pending_questions("S-100", limit=10)]
+    assert "Q-601" not in ids  # from S-200
+    assert "Q-504" not in ids  # answered
+    assert ids == ["Q-502", "Q-503", "Q-501", "Q-505"]  # oldest first
 
 
-def test_ordenes_del_periodo_filtra_vendedor_y_fechas(cliente):
-    from datetime import datetime, timezone
-
-    mp, _ = cliente()
-    diciembre = (datetime(2026, 12, 1, tzinfo=timezone.utc), datetime(2027, 1, 1, tzinfo=timezone.utc))
-    ids = sorted(o.id for o in mp.ordenes_del_periodo("S-100", *diciembre))
-    assert ids == ["1043", "1044", "1045", "1048", "1049"]  # sin noviembre ni S-200
+def test_questions_respect_the_limit(client):
+    mp, _ = client()
+    assert len(mp.pending_questions("S-100", limit=2)) == 2
 
 
-# ---------- Cancelación ----------
-
-def test_cancelar_orden_pagada(cliente):
-    mp, _ = cliente()
-    orden = mp.cancelar_orden("S-100", "1043", "arrepentido", idempotency_key="k1")
-    assert orden.estado == EstadoOrden.CANCELLED
-    assert mp.obtener_orden("S-100", "1043").estado == EstadoOrden.CANCELLED
+def test_orders_in_period_filters_seller_and_dates(client):
+    mp, _ = client()
+    december = (datetime(2026, 12, 1, tzinfo=timezone.utc), datetime(2027, 1, 1, tzinfo=timezone.utc))
+    ids = sorted(o.id for o in mp.orders_in_period("S-100", *december))
+    assert ids == ["1043", "1044", "1045", "1048", "1049"]  # no November, no S-200
 
 
-def test_cancelar_despachada_es_transicion_invalida(cliente):
-    mp, _ = cliente()
-    with pytest.raises(TransicionInvalida):
-        mp.cancelar_orden("S-100", "1045", "test", idempotency_key="k1")
+# ---------- Cancellation ----------
+
+def test_cancel_paid_order(client):
+    mp, _ = client()
+    order = mp.cancel_order("S-100", "1043", "arrepentido", idempotency_key="k1")
+    assert order.status == OrderStatus.CANCELLED
+    assert mp.get_order("S-100", "1043").status == OrderStatus.CANCELLED
 
 
-def test_cancelacion_idempotente_si_se_pierde_la_respuesta(cliente):
-    # 1er intento: se cancela pero hay timeout al responder.
-    # 2do intento (reintento automático): misma key → mismo resultado, sin error.
-    mp, _ = cliente("timeout_despues", "ok")
-    orden = mp.cancelar_orden("S-100", "1043", "test", idempotency_key="k1")
-    assert orden.estado == EstadoOrden.CANCELLED
+def test_cancel_shipped_is_an_invalid_transition(client):
+    mp, _ = client()
+    with pytest.raises(InvalidTransition):
+        mp.cancel_order("S-100", "1045", "test", idempotency_key="k1")
 
 
-# ---------- Reintentos ----------
-
-def test_se_recupera_despues_de_fallas_transitorias(cliente):
-    mp, reloj = cliente("timeout", "500", "ok")
-    assert mp.obtener_orden("S-100", "1043").id == "1043"
-    assert len(reloj.esperas) == 2
-
-
-def test_agotados_los_reintentos_es_marketplace_no_disponible(cliente):
-    mp, reloj = cliente("timeout", "500", "timeout")
-    with pytest.raises(MarketplaceNoDisponible):
-        mp.obtener_orden("S-100", "1043")
-    assert len(reloj.esperas) == 2  # espera entre intentos, no después del último
+def test_cancellation_is_idempotent_if_the_response_is_lost(client):
+    # 1st attempt: it's cancelled but there's a timeout when answering.
+    # 2nd attempt (automatic retry): same key → same result, no error.
+    mp, _ = client("timeout_after", "ok")
+    order = mp.cancel_order("S-100", "1043", "test", idempotency_key="k1")
+    assert order.status == OrderStatus.CANCELLED
 
 
-def test_los_errores_de_dominio_no_se_reintentan(cliente):
-    mp, reloj = cliente()
-    with pytest.raises(OrdenNoEncontrada):
-        mp.obtener_orden("S-100", "9999")
-    assert reloj.esperas == []
+# ---------- Retries ----------
+
+def test_recovers_after_transient_failures(client):
+    mp, clock = client("timeout", "500", "ok")
+    assert mp.get_order("S-100", "1043").id == "1043"
+    assert len(clock.waits) == 2
 
 
-def test_backoff_exponencial():
-    reloj = Reloj()
-    llamadas = iter([TimeoutMarketplace(), TimeoutMarketplace(), TimeoutMarketplace(), "ok"])
+def test_retries_exhausted_is_marketplace_unavailable(client):
+    mp, clock = client("timeout", "500", "timeout")
+    with pytest.raises(MarketplaceUnavailable):
+        mp.get_order("S-100", "1043")
+    assert len(clock.waits) == 2  # waits between attempts, not after the last one
+
+
+def test_domain_errors_are_not_retried(client):
+    mp, clock = client()
+    with pytest.raises(OrderNotFound):
+        mp.get_order("S-100", "9999")
+    assert clock.waits == []
+
+
+def test_exponential_backoff():
+    clock = Clock()
+    results = iter([MarketplaceTimeout(), MarketplaceTimeout(), MarketplaceTimeout(), "ok"])
 
     def fn():
-        r = next(llamadas)
+        r = next(results)
         if isinstance(r, Exception):
             raise r
         return r
 
-    politica = PoliticaReintentos(intentos=4, espera_base_s=1.0, factor=2.0)
-    assert con_reintentos("op", fn, politica, dormir=reloj, rng=random.Random(0)) == "ok"
-    # base 1, 2, 4 con jitter de ±50%: cada espera dentro de su rango
-    for espera, base in zip(reloj.esperas, [1, 2, 4]):
-        assert 0.5 * base <= espera <= 1.5 * base
+    policy = RetryPolicy(attempts=4, base_delay_s=1.0, factor=2.0)
+    assert with_retries("op", fn, policy, sleep=clock, rng=random.Random(0)) == "ok"
+    # base 1, 2, 4 with ±50% jitter: each wait within its range
+    for wait, base in zip(clock.waits, [1, 2, 4]):
+        assert 0.5 * base <= wait <= 1.5 * base
 
 
-def test_las_escrituras_no_tocan_el_archivo():
-    # Solo del simulado: cada instancia arranca del JSON.
-    mp = MarketplaceSimulado(dormir=lambda s: None)
-    mp.cancelar_orden("S-100", "1043", "test", idempotency_key="k1")
-    otro = MarketplaceSimulado(dormir=lambda s: None)
-    assert otro.obtener_orden("S-100", "1043").estado == EstadoOrden.PAID
+def test_writes_do_not_touch_the_file():
+    # Simulated only: every instance starts from the JSON.
+    mp = SimulatedMarketplace(sleep=lambda s: None)
+    mp.cancel_order("S-100", "1043", "test", idempotency_key="k1")
+    other = SimulatedMarketplace(sleep=lambda s: None)
+    assert other.get_order("S-100", "1043").status == OrderStatus.PAID
 
 
-# ---------- Solo Postgres ----------
+# ---------- Postgres only ----------
 
-con_postgres = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="sin DATABASE_URL")
+with_postgres = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="no DATABASE_URL")
 
 
 def _postgres():
-    from agente_soporte.marketplace_postgres import MarketplacePostgres
-    from agente_soporte.persistencia import pool_postgres
+    from support_agent.marketplace_postgres import MarketplacePostgres
+    from support_agent.persistence import postgres_pool
 
-    mp = MarketplacePostgres(pool_postgres(), esquema=ESQUEMA_TEST, dormir=lambda s: None)
-    mp.crear_tablas()
-    mp.sembrar()
+    mp = MarketplacePostgres(postgres_pool(), schema=TEST_SCHEMA, sleep=lambda s: None)
+    mp.create_tables()
+    mp.seed()
     return mp
 
 
-@con_postgres
-def test_la_cancelacion_sobrevive_otra_instancia():
+@with_postgres
+def test_the_cancellation_survives_another_instance():
     mp = _postgres()
-    mp.cancelar_orden("S-100", "1043", "test", idempotency_key="k1")
-    from agente_soporte.marketplace_postgres import MarketplacePostgres
-    from agente_soporte.persistencia import pool_postgres
+    mp.cancel_order("S-100", "1043", "test", idempotency_key="k1")
+    from support_agent.marketplace_postgres import MarketplacePostgres
+    from support_agent.persistence import postgres_pool
 
-    otra = MarketplacePostgres(pool_postgres(), esquema=ESQUEMA_TEST)
-    assert otra.obtener_orden("S-100", "1043").estado == EstadoOrden.CANCELLED
+    other = MarketplacePostgres(postgres_pool(), schema=TEST_SCHEMA)
+    assert other.get_order("S-100", "1043").status == OrderStatus.CANCELLED
 
 
-@con_postgres
-def test_el_seed_resetea_los_datos():
+@with_postgres
+def test_the_seed_resets_the_data():
     mp = _postgres()
-    mp.cancelar_orden("S-100", "1043", "test", idempotency_key="k1")
-    mp.sembrar()
-    assert mp.obtener_orden("S-100", "1043").estado == EstadoOrden.PAID
+    mp.cancel_order("S-100", "1043", "test", idempotency_key="k1")
+    mp.seed()
+    assert mp.get_order("S-100", "1043").status == OrderStatus.PAID
 
 
-@con_postgres
-def test_dos_cancelaciones_simultaneas_solo_una_gana():
-    # Dos claves distintas = dos pedidos distintos sobre la misma orden.
-    # FOR UPDATE serializa: uno cancela, el otro ve "cancelled" y falla.
+@with_postgres
+def test_prepare_seeds_only_when_empty():
     mp = _postgres()
-    resultados = []
+    mp.cancel_order("S-100", "1043", "test", idempotency_key="k1")
+    mp.prepare()  # not empty: keeps the data
+    assert mp.get_order("S-100", "1043").status == OrderStatus.CANCELLED
 
-    def cancelar(clave):
+
+@with_postgres
+def test_two_simultaneous_cancellations_only_one_wins():
+    # Two different keys = two different requests on the same order.
+    # FOR UPDATE serializes: one cancels, the other sees "cancelled" and fails.
+    mp = _postgres()
+    results = []
+
+    def cancel(key):
         try:
-            mp.cancelar_orden("S-100", "1043", "test", idempotency_key=clave)
-            resultados.append("ok")
-        except TransicionInvalida:
-            resultados.append("transicion_invalida")
+            mp.cancel_order("S-100", "1043", "test", idempotency_key=key)
+            results.append("ok")
+        except InvalidTransition:
+            results.append("invalid_transition")
 
-    hilos = [threading.Thread(target=cancelar, args=(f"k{i}",)) for i in range(2)]
-    for h in hilos:
-        h.start()
-    for h in hilos:
-        h.join()
-    assert sorted(resultados) == ["ok", "transicion_invalida"]
+    threads = [threading.Thread(target=cancel, args=(f"k{i}",)) for i in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sorted(results) == ["invalid_transition", "ok"]

@@ -1,82 +1,83 @@
-"""La CLI de punta a punta con el modelo falso y entradas guionadas."""
+"""The CLI end to end with the fake model and scripted inputs."""
 
 from io import StringIO
 
 from rich.console import Console
 
-from agente_soporte.cli import CLI
-from agente_soporte.dominio import EstadoOrden
-from agente_soporte.grafo import Agente
-from agente_soporte.marketplace import MarketplaceSimulado
-from tests.fakes import ModeloFalso, pide, responde
+from support_agent.cli import CLI
+from support_agent.domain import OrderStatus
+from support_agent.graph import Agent
+from support_agent.marketplace import SimulatedMarketplace
+from tests.fakes import FakeModel, calls, replies
 
 
-def correr(guion_modelo, entradas, mp=None):
-    mp = mp or MarketplaceSimulado(dormir=lambda s: None)
-    agente = Agente(ModeloFalso(messages=iter(guion_modelo)), mp)
-    salida = StringIO()
-    consola = Console(file=salida, width=100, color_system=None)
-    pendientes = iter(entradas)
-    CLI(agente, "S-100", consola, leer=lambda _: next(pendientes),
-        modelo="claude-haiku-5-5").correr()
-    return salida.getvalue(), mp
+def run(model_script, inputs, mp=None):
+    mp = mp or SimulatedMarketplace(sleep=lambda s: None)
+    agent = Agent(FakeModel(messages=iter(model_script)), mp)
+    output = StringIO()
+    console = Console(file=output, width=100, color_system=None)
+    pending = iter(inputs)
+    CLI(agent, "S-100", console, read=lambda _: next(pending),
+        model="claude-haiku-5-5").run()
+    return output.getvalue(), mp
 
 
-def test_consulta_muestra_tool_y_respuesta():
-    out, _ = correr(
-        [pide("consultar_orden", order_id="1043"), responde("La 1043 está pagada.")],
+def test_lookup_shows_tool_and_reply():
+    out, _ = run(
+        [calls("consultar_orden", order_id="1043"), replies("La 1043 está pagada.")],
         ["¿qué pasa con la 1043?", "/salir"],
     )
     assert "🔧 consultar_orden" in out and "order_id='1043'" in out
     assert "La 1043 está pagada." in out
 
 
-def test_cancelacion_con_confirmacion():
-    out, mp = correr(
-        [pide("cancelar_orden", order_id="1043", motivo="arrepentido"), responde("Cancelada.")],
-        ["cancelá la 1043", "quizás", "s", "/salir"],  # "quizás" se ignora y vuelve a preguntar
+def test_cancellation_with_confirmation():
+    out, mp = run(
+        [calls("cancelar_orden", order_id="1043", motivo="arrepentido"), replies("Cancelada.")],
+        ["cancelá la 1043", "quizás", "s", "/salir"],  # "quizás" is ignored and it asks again
     )
     assert "confirmar cancelación" in out and "Cancelada." in out
-    assert out.count("🔧 cancelar_orden") == 1  # no se repite tras el resume
-    assert mp.obtener_orden("S-100", "1043").estado == EstadoOrden.CANCELLED
+    assert "arrepentido" in out  # the reason is shown to the seller
+    assert out.count("🔧 cancelar_orden") == 1  # not repeated after the resume
+    assert mp.get_order("S-100", "1043").status == OrderStatus.CANCELLED
 
 
-def test_error_inesperado_no_cierra_la_cli():
-    # El guion se agota: el modelo falso falla → la CLI muestra el error y sigue.
-    out, _ = correr([], ["hola", "/salir"])
+def test_unexpected_error_does_not_close_the_cli():
+    # The script runs out: the fake model fails → the CLI shows the error and goes on.
+    out, _ = run([], ["hola", "/salir"])
     assert "Hubo un problema" in out and "Chau." in out
 
 
-def test_ctrl_c_a_mitad_de_turno_arranca_conversacion_limpia():
-    class AgenteQueSeCorta:
+def test_ctrl_c_mid_turn_starts_a_clean_conversation():
+    class InterruptedAgent:
         def run_turn(self, *a):
             raise KeyboardInterrupt
 
-    salida = StringIO()
-    entradas = iter(["hola", "/salir"])
-    cli = CLI(AgenteQueSeCorta(), "S-100", Console(file=salida, color_system=None),
-              leer=lambda _: next(entradas))
-    thread_inicial = cli.thread_id
-    cli.correr()
-    out = salida.getvalue()
+    output = StringIO()
+    inputs = iter(["hola", "/salir"])
+    cli = CLI(InterruptedAgent(), "S-100", Console(file=output, color_system=None),
+              read=lambda _: next(inputs))
+    initial_thread = cli.thread_id
+    cli.run()
+    out = output.getvalue()
     assert "Respuesta cancelada" in out and "Chau." in out
-    assert cli.thread_id != thread_inicial
+    assert cli.thread_id != initial_thread
 
 
-def test_la_cli_registra_cada_turno_en_el_observador():
-    class Observador:
+def test_the_cli_records_every_turn_in_the_observer():
+    class Observer:
         def __init__(self):
-            self.registros = []
+            self.records = []
 
-        def registrar(self, resultado, confirmacion):
-            self.registros.append((resultado.texto, confirmacion))
+        def record(self, result, confirmation):
+            self.records.append((result.text, confirmation))
 
-    obs = Observador()
-    mp = MarketplaceSimulado(dormir=lambda s: None)
-    guion = [pide("cancelar_orden", order_id="1043", motivo="x"), responde("Cancelada."),
-             responde("Hola.")]
-    agente = Agente(ModeloFalso(messages=iter(guion)), mp)
-    entradas = iter(["cancelá la 1043", "s", "hola", "/salir"])
-    CLI(agente, "S-100", Console(file=StringIO(), color_system=None),
-        leer=lambda _: next(entradas), observador=obs).correr()
-    assert obs.registros == [("Cancelada.", "s"), ("Hola.", None)]
+    obs = Observer()
+    mp = SimulatedMarketplace(sleep=lambda s: None)
+    script = [calls("cancelar_orden", order_id="1043", motivo="x"), replies("Cancelada."),
+              replies("Hola.")]
+    agent = Agent(FakeModel(messages=iter(script)), mp)
+    inputs = iter(["cancelá la 1043", "s", "hola", "/salir"])
+    CLI(agent, "S-100", Console(file=StringIO(), color_system=None),
+        read=lambda _: next(inputs), observer=obs).run()
+    assert obs.records == [("Cancelada.", "s"), ("Hola.", None)]

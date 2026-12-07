@@ -1,5 +1,5 @@
-"""Dobles de prueba compartidos: un modelo falso con respuestas guionadas
-y atajos para armar esas respuestas. Sin API, determinístico y gratis."""
+"""Shared test doubles: a fake model with scripted replies and shortcuts to
+build those replies. No API, deterministic and free."""
 
 from itertools import count
 
@@ -9,47 +9,47 @@ from langchain_core.messages import AIMessage
 _ids = count()
 
 
-class ModeloFalso(GenericFakeChatModel):
-    """Devuelve los mensajes guionados en orden. bind_tools no hace nada:
-    las tools las elige el guion."""
+class FakeModel(GenericFakeChatModel):
+    """Returns the scripted messages in order. bind_tools does nothing:
+    the script picks the tools."""
 
     def bind_tools(self, tools, **kwargs):
         return self
 
 
-def pide(tool: str, **args) -> AIMessage:
-    """Respuesta del modelo que pide ejecutar una tool."""
+def calls(tool: str, **args) -> AIMessage:
+    """Model reply that asks to run a tool."""
     return AIMessage(content="", tool_calls=[{"name": tool, "args": args, "id": f"c{next(_ids)}"}])
 
 
-def responde(texto: str) -> AIMessage:
-    """Respuesta final del modelo, sin tools."""
-    return AIMessage(content=texto)
+def replies(text: str) -> AIMessage:
+    """Final model reply, without tools."""
+    return AIMessage(content=text)
 
 
-class EmbeddingsFalsos:
-    """Embeddings por palabras clave: determinísticos y sin red. Cada
-    dimensión vale 1 si el texto contiene esa raíz. Cuenta las llamadas."""
+class FakeEmbeddings:
+    """Keyword embeddings: deterministic and offline. Each dimension is 1 if
+    the text contains that (Spanish) stem. Counts the calls."""
 
-    RAICES = ["cancel", "devol", "despach", "reclam", "pregunt", "reputaci"]
+    STEMS = ["cancel", "devol", "despach", "reclam", "pregunt", "reputaci"]
 
-    def __init__(self, falla: bool = False):
-        self.falla = falla
-        self.llamadas_documentos = 0
-        self.llamadas_consulta = 0
+    def __init__(self, fail: bool = False):
+        self.fail = fail
+        self.document_calls = 0
+        self.query_calls = 0
 
-    def _vector(self, texto: str) -> list[float]:
-        t = texto.lower()
-        return [1.0 if r in t else 0.0 for r in self.RAICES] + [0.01]
+    def _vector(self, text: str) -> list[float]:
+        t = text.lower()
+        return [1.0 if s in t else 0.0 for s in self.STEMS] + [0.01]
 
-    def embed_documents(self, textos: list[str]) -> list[list[float]]:
-        if self.falla:
-            raise ConnectionError("embeddings caídos")
-        self.llamadas_documentos += 1
-        return [self._vector(t) for t in textos]
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        if self.fail:
+            raise ConnectionError("embeddings down")
+        self.document_calls += 1
+        return [self._vector(t) for t in texts]
 
-    def embed_query(self, texto: str) -> list[float]:
-        if self.falla:
-            raise ConnectionError("embeddings caídos")
-        self.llamadas_consulta += 1
-        return self._vector(texto)
+    def embed_query(self, text: str) -> list[float]:
+        if self.fail:
+            raise ConnectionError("embeddings down")
+        self.query_calls += 1
+        return self._vector(text)

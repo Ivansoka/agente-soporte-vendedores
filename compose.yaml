@@ -1,11 +1,11 @@
 services:
-  agente:
+  agent:
     build: .
     env_file:
       - path: .env
         required: false
     environment:
-      # Memoria de conversaciones en Postgres. Sin esta variable: en memoria.
+      # Conversation memory in Postgres. Without this variable: in memory.
       DATABASE_URL: postgresql://agente:agente@postgres:5432/agente
     volumes:
       - .:/app
@@ -15,10 +15,10 @@ services:
       postgres:
         condition: service_healthy
 
-  # La misma app expuesta por HTTP (FastAPI). Docs: http://localhost:8000/docs
+  # The same app exposed over HTTP (FastAPI). Docs: http://localhost:8000/docs
   api:
     build: .
-    command: ["python", "-m", "agente_soporte.api"]
+    command: ["python", "-m", "support_agent.api"]
     env_file:
       - path: .env
         required: false

@@ -16,4 +16,4 @@ RUN uv sync --locked --no-install-project
 COPY . .
 RUN uv sync --locked
 
-CMD ["python", "-m", "agente_soporte.cli"]
+CMD ["python", "-m", "support_agent.cli"]
