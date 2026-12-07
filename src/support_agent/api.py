@@ -237,7 +237,9 @@ def create_app(
         return _to_output(r)
 
     def sse(event: str, data: Any) -> str:
-        return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+        # ensure_ascii: U+2028/U+2029 travel escaped; raw, they break the line
+        # parsing of the event in the browser and the reply would be lost.
+        return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=True)}\n\n"
 
     @app.post("/conversations/{thread_id}/messages/stream")
     async def message_stream(body: MessageIn, thread_id: str = ThreadId,
@@ -252,12 +254,17 @@ def create_app(
         except ConversationBusy:
             raise HTTPException(409, "Esta conversación ya está procesando otro mensaje. "
                                      "Esperá la respuesta.") from None
-        wait = limiter.register(seller)
-        if wait is not None:
+        try:
+            wait = limiter.register(seller)
+            if wait is not None:
+                raise HTTPException(429, "Demasiados pedidos. Probá de nuevo en un momento.",
+                                    headers={"Retry-After": str(math.ceil(wait))})
+            handler = observer.new_handler() if hasattr(observer, "new_handler") else None
+        except BaseException:
+            # Anything before the stream exists (429, Langfuse failing to build the
+            # handler...) releases the conversation: otherwise it stays 409 forever.
             taken.__exit__(None, None, None)
-            raise HTTPException(429, "Demasiados pedidos. Probá de nuevo en un momento.",
-                                headers={"Retry-After": str(math.ceil(wait))})
-        handler = observer.new_handler() if hasattr(observer, "new_handler") else None
+            raise
         released = False
 
         def release() -> None:

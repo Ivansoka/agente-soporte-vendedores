@@ -360,3 +360,26 @@ def test_stream_requires_the_key_and_counts_for_the_rate_limit():
     assert lc.post("/conversations/t/messages/stream", json={"text": "x"}, headers=S100).status_code == 200
     r = lc.post("/conversations/u/messages/stream", json={"text": "x"}, headers=S100)
     assert r.status_code == 429 and "Retry-After" in r.headers
+
+
+
+def test_stream_escapes_line_separators():
+    # U+2028 raw inside "data:" breaks the browser's line parsing.
+    c, _, _ = client([replies("uno\u2028dos")])
+    r = c.post("/conversations/t1/messages/stream", json={"text": "x"}, headers=S100)
+    assert "\u2028" not in r.text and "\\u2028" in r.text
+    assert events_of(r)[-1][1]["text"] == "uno\u2028dos"
+
+
+def test_stream_releases_the_conversation_if_the_handler_fails():
+    class BrokenObserver:
+        def new_handler(self):
+            raise RuntimeError("langfuse down")
+
+    agent = Agent(FakeModel(messages=iter([replies("ok")])), SimulatedMarketplace(sleep=lambda s: None))
+    c = TestClient(create_app(agent, {hash_key("key-100"): "S-100"}, BrokenObserver()),
+                   raise_server_exceptions=False)
+    assert c.post("/conversations/t1/messages/stream", json={"text": "x"}, headers=S100).status_code == 500
+    # Same app, same conversation: it must not be stuck (409).
+    ok = TestClient(c.app, raise_server_exceptions=False).post("/conversations/t1/messages/stream", json={"text": "x"}, headers=S100)
+    assert ok.status_code != 409

@@ -194,3 +194,11 @@ def test_pgvector_and_memory_give_the_same_results():
     for q in ["¿puedo cancelar?", "devolución de un producto", "reclamo del comprador", "contraseña"]:
         assert [(m.policy.id, m.relevance) for m in memory.search(q, k=3)] == \
                [(m.policy.id, m.relevance) for m in pg.search(q, k=3)], q
+
+
+
+def test_fewer_vectors_than_policies_is_an_error_not_a_partial_index(make):
+    r, emb = make()
+    emb.embed_documents = lambda texts: [[1.0] * 7]  # one vector for 6 texts
+    with pytest.raises(PoliciesUnavailable):
+        r.search("cancelar")

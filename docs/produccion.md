@@ -6,7 +6,7 @@
 - Sin `DATABASE_URL` (por ejemplo, corriendo fuera de Compose) todo vuelve a memoria: marketplace simulado desde el JSON y conversaciones en memoria.
 - Los **evals** usan siempre el marketplace simulado: cada caso necesita arrancar con datos limpios.
 - **Postgres guarda los cambios entre ejecuciones:** una cancelación confirmada queda hecha. Para volver a los datos de ejemplo: `python -m support_agent.seed`.
-- Las **métricas** se calculan en UTC: para un vendedor de Argentina, "este mes" cambia a las 21 h del último día.
+- Las **métricas y los días de la semana** de las fechas se calculan en UTC: para un vendedor de Argentina, "este mes" cambia a las 21 h del último día, y una orden creada entre las 21 y las 24 h figura con el día siguiente. En producción, todo en la zona horaria del vendedor (un dato de su cuenta).
 - El `seller_id` lo da la CLI (`--seller`) o la API key. Las claves viven en el `.env` (hash); en producción, en una tabla o en un proveedor de identidad (OAuth/JWT).
 - **API, límites conocidos:** el turno único por conversación y el rate limit (20 pedidos/min por vendedor, `RATE_LIMIT_PER_MINUTE`) viven en la memoria del proceso: alcanzan con una instancia; con varias réplicas irían a Redis o a un lock de Postgres. HTTPS va en el proxy de adelante. La API es async: la memoria usa un pool async de 5 conexiones y el marketplace (tools) uno sync de 5; con muchos turnos simultáneos, un pedido puede esperar o recibir 503. El techo real hoy es la cuota del LLM, no el servidor.
 - Las políticas son de ejemplo y viven en un JSON; si se agregan o cambian, al reiniciar la app se recalculan solo esas (pgvector guarda el índice).

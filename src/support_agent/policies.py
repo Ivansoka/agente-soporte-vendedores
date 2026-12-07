@@ -53,7 +53,11 @@ class EmbeddingPolicyRetriever:
         with self._lock:
             if self._vectors is None:
                 texts = [f"{p.title}\n{p.text}" for p in self._policies]
-                self._vectors = self._embeddings.embed_documents(texts)
+                vectors = self._embeddings.embed_documents(texts)
+                # zip would silently drop the policies without a vector.
+                if len(vectors) != len(texts):
+                    raise ValueError(f"embeddings: {len(vectors)} vectors for {len(texts)} texts")
+                self._vectors = vectors
             return self._vectors
 
     def warm_up(self) -> None:

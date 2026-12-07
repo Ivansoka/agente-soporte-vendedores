@@ -77,6 +77,9 @@ class PgVectorPolicyRetriever:
             # The embeddings call happens without holding a database connection.
             vectors = self._embeddings.embed_documents(
                 [f"{p.title}\n{p.text}" for p in changed]) if changed else []
+            # zip would silently leave policies out of the index (and mark it synced).
+            if len(vectors) != len(changed):
+                raise ValueError(f"embeddings: {len(vectors)} vectors for {len(changed)} texts")
             with self._pool.connection() as conn, conn.transaction():
                 for p, v in zip(changed, vectors):
                     conn.execute(

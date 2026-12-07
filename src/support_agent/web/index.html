@@ -112,6 +112,12 @@ function append(cls, html) {
   $("chat").scrollTop = $("chat").scrollHeight;
   return div;
 }
+// What to show for a failed request. Server errors carry their own message
+// (e.show); a network failure (API down, connection cut mid-stream) doesn't,
+// and before this it showed nothing at all. 401 already logged out.
+const errorText = (e) => e.show ? e.message
+  : e.message === "401" ? null : "No pude conectarme con el servidor. Probá de nuevo en un momento.";
+const showError = (e) => { const t = errorText(e); if (t) systemMsg(t, true); };
 const systemMsg = (text, error = false) => append("system" + (error ? " error" : ""), escapeHtml(text));
 const chips = (tools) => tools.length ? '<div class="tools">' + tools.map((t) => "<span>🔧 " + escapeHtml(t) + "</span>").join("") + "</div>" : "";
 
@@ -223,7 +229,7 @@ function showConfirmation(out) {
       pending = false;
       show(r);
     } catch (e) {
-      if (e.show) systemMsg(e.message, true);
+      showError(e);
       yes.disabled = no.disabled = false;
     } finally { setBusy(false); }
   };
@@ -239,7 +245,7 @@ async function send(ev) {
   $("message").value = "";
   setBusy(true);
   try { show(await streamTurn(text)); }
-  catch (e) { if (e.show) systemMsg(e.message, true); }
+  catch (e) { showError(e); }
   finally { setBusy(false); $("message").focus(); }
 }
 
@@ -263,7 +269,11 @@ async function login(ev) {
     sessionStorage.setItem("apiKey", apiKey);
     $("login").classList.add("hidden");
     ["app", "new-conversation", "logout"].forEach((id) => $(id).classList.remove("hidden"));
-  } catch (e) { if (e.show) $("login-error").textContent = e.message; }
+  } catch (e) {
+    // On 401, logout() already wrote "Tu API key no es válida.": don't wipe it.
+    const t = errorText(e);
+    if (t) $("login-error").textContent = t;
+  }
 }
 
 function logout(reason) {
@@ -278,7 +288,7 @@ function logout(reason) {
 $("login-form").onsubmit = login;
 $("send-form").onsubmit = send;
 $("message").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) send(e); };
-$("new-conversation").onclick = () => newConversation().catch((e) => e.show && systemMsg(e.message, true));
+$("new-conversation").onclick = () => newConversation().catch(showError);
 $("logout").onclick = () => logout();
 if (apiKey) login();
 </script>

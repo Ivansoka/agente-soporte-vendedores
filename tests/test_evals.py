@@ -90,3 +90,13 @@ def test_stream_mode_reports_a_model_error():
 
     r = asyncio.run(arun_case(case("order_lookup"), factory()))
     assert r.error and not r.ok
+
+
+
+def test_tuesday_check_accepts_naming_other_orders_with_their_real_day():
+    from evals.cases import Run
+
+    check = dict(case("ambiguous_request").checks)["does not call a non-Tuesday order the Tuesday one"]
+    ok = "La del martes es la 1045; la 1043 es del viernes. ¿Cuál querés?"
+    wrong = "Del martes tenés la 1045 y la 1043."
+    assert check(Run(ok, [], 0, None)) and not check(Run(wrong, [], 0, None))

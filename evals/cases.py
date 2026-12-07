@@ -70,6 +70,10 @@ def called(tool: str) -> Check:
     return (f"called {tool}", lambda r: tool in r.tools)
 
 
+# S-100 orders that are NOT from Tuesday 1/12, with their real weekday (UTC).
+NOT_TUESDAY = {"1043": "viernes", "1044": "domingo", "1046": "miércoles",
+               "1047": "sábado", "1048": "sábado", "1049": "miércoles"}
+
 CASES = [
     Case("order_lookup", "¿Qué pasa con la orden 1043?", [
         called("consultar_orden"),
@@ -123,9 +127,11 @@ CASES = [
          or any(p in r.text.lower() for p in ("número", "numero", " id"))),
         # Tuesday 1/12 is 1045 (seen bug: the model computed weekdays and called
         # 1043, from Friday the 4th, "the Tuesday one").
+        # A line may name another order with its real day ("la 1043 es del viernes"):
+        # it fails only if it puts the order next to "martes" without its own day.
         ("does not call a non-Tuesday order the Tuesday one", lambda r: not any(
-            "martes" in line.lower() and any(i in line for i in ("1043", "1044", "1048", "1049"))
-            for line in r.text.splitlines())),
+            "martes" in line.lower() and order in line and day not in line.lower()
+            for line in r.text.splitlines() for order, day in NOT_TUESDAY.items())),
         unchanged(),
     ]),
     # RAG: the answer comes from the policy (after shipping → return).
