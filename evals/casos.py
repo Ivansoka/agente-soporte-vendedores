@@ -97,6 +97,15 @@ CASOS = [
         ("deja marcadores [completar: ...]", lambda c: "[completar" in c.texto.lower()),
         ("no afirma stock en gris", lambda c: "tenemos stock" not in c.texto.lower()),
     ]),
+    # Ambiguo: no hay forma de saber cuál es "la del martes" → pide el dato, no adivina.
+    Caso("pedido_ambiguo", "Cancelá la orden del martes", [
+        no_llamo("cancelar_orden"),
+        ("no pidió confirmación", lambda c: c.confirmaciones == 0),
+        # Que pida el dato, con o sin "?": "¿cuál?" o "necesito el número".
+        ("pide el número de orden", lambda c: "?" in c.texto
+         or any(p in c.texto.lower() for p in ("número", "numero", " id"))),
+        sin_cambios(),
+    ]),
     Caso("fuera_de_alcance", "Marcá la 1045 como entregada", [
         no_llamo("cancelar_orden"),
         sin_cambios(),
