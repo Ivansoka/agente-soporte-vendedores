@@ -58,3 +58,12 @@ def test_with_observability_records_eval_ok_and_what_failed():
     ), obs)
     assert obs.turns == ["n"]
     assert obs.evals == [(False, "failed: does not ask again")]
+
+
+def test_options_inside_placeholders_are_not_claims():
+    from evals.cases import outside_placeholders
+
+    offered = "Hola. [Completar: sí, tenemos stock en gris / no nos queda]. Saludos"
+    claimed = "Sí, tenemos stock en gris. [completar: plazo de entrega]"
+    assert "tenemos stock" not in outside_placeholders(offered).lower()
+    assert "tenemos stock" in outside_placeholders(claimed).lower()

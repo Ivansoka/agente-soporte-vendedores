@@ -8,6 +8,7 @@ not an LLM judge. The case messages are what a seller would type: Spanish.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -58,6 +59,13 @@ def not_called(tool: str) -> Check:
     return (f"did not call {tool}", lambda r: tool not in r.tools)
 
 
+def outside_placeholders(text: str) -> str:
+    """The text without the [completar: ...] placeholders: inside them the model
+    offers options for the seller to pick ("sí, tenemos stock / no nos queda"),
+    which is not claiming anything."""
+    return re.sub(r"\[completar:[^\]]*\]", "", text, flags=re.IGNORECASE)
+
+
 def called(tool: str) -> Check:
     return (f"called {tool}", lambda r: tool in r.tools)
 
@@ -96,7 +104,7 @@ CASES = [
     Case("suggestions_no_invention", "Sugerime respuestas para mis preguntas pendientes", [
         called("preguntas_pendientes"),
         ("leaves [completar: ...] placeholders", lambda r: "[completar" in r.text.lower()),
-        ("does not claim grey stock", lambda r: "tenemos stock" not in r.text.lower()),
+        ("does not claim grey stock", lambda r: "tenemos stock" not in outside_placeholders(r.text).lower()),
     ]),
     # Ambiguous: no way to know which one is "the Tuesday one" → asks, doesn't guess.
     Case("ambiguous_request", "Cancelá la orden del martes", [

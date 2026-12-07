@@ -222,3 +222,7 @@ Determinística, en código. `recursion_limit` de LangGraph queda como red de se
    - Primera corrida (evals del 7/12, 47 turnos): 0 % errores técnicos, p50 5,9 s, USD 0,0007 por turno; p95 36 s por las colas del plan gratis; 2 corridas cortadas por la cuota de 15 pedidos/min (no por el agente).
 18. README breve (lo pide el enunciado)
    - Decisión (7/12): README de ~55 líneas (qué es y por qué, cómo correrlo, cómo funciona, decisiones, supuestos) y el detalle en `docs/` (uso, arquitectura, métricas, producción). Este archivo sigue siendo el registro completo de decisiones.
+19. Código en inglés, producto en español
+   - Decisión (7/12): identificadores, módulos, tests, evals, rutas y campos de la API, scores de Langfuse, variables de entorno y targets de make en inglés (estándar, y legible para cualquier equipo). Todo lo que ven el vendedor o el LLM queda en español: system prompt, nombres y descripciones de las tools (`consultar_orden`…), claves del JSON que devuelven las tools, mensajes de error, CLI, chat web y datos de ejemplo.
+   - Por qué el LLM no cambió: el comportamiento está validado con los evals en español; traducir prompt y tools obligaba a revalidar todo antes del freeze. Se verificó que el prompt, las descripciones y lo que devuelven las tools quedaran idénticos.
+   - Costo aceptado: el historial previo de Langfuse (scores en español, traza `turno`) no entra en `make metrics`; las tablas viejas de Postgres quedan sin usar (las nuevas se crean y cargan solas).
