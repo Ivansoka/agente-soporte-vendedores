@@ -43,6 +43,10 @@ def _pool(url: str):
             kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
             open=True,
             timeout=5,
+            # Verifica cada conexión antes de entregarla: si Postgres se
+            # reinició, las viejas están muertas y sin esto fallaban los
+            # primeros pedidos (uno por conexión del pool).
+            check=ConnectionPool.check_connection,
         )
         pool.wait(timeout=5)  # falla acá si la base no responde
     except Exception as e:  # noqa: BLE001

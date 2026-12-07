@@ -213,3 +213,48 @@ def test_rate_limit_por_vendedor():
     assert enviar(S200).status_code == 200  # el límite es por vendedor
     ahora[0] += 61  # pasó la ventana
     assert enviar(S100).status_code == 200
+
+
+def test_el_front_se_sirve_sin_auth_y_con_csp():
+    c, _, _ = cliente([])
+    r = c.get("/")
+    assert r.status_code == 200 and "text/html" in r.headers["content-type"]
+    assert "Soporte para vendedores" in r.text
+    assert "connect-src 'self'" in r.headers["content-security-policy"]
+    assert "https://" not in r.text  # nada externo: ni CDNs ni fuentes
+
+
+def test_un_409_no_gasta_cupo_del_rate_limit():
+    agente = AgenteLento()
+    c = TestClient(crear_app(agente, {hash_clave("clave-100"): "S-100"}, limite_por_minuto=2))
+    hilo = threading.Thread(target=lambda: c.post(
+        "/conversaciones/t1/mensajes", json={"texto": "1"}, headers=S100))
+    hilo.start()  # usa el 1er lugar del cupo
+    assert agente.adentro.wait(5)
+    for _ in range(3):  # reintentos mientras espera: 409 y no cuentan
+        assert c.post("/conversaciones/t1/mensajes", json={"texto": "x"}, headers=S100).status_code == 409
+    agente.soltar.set()
+    hilo.join(5)
+    assert c.post("/conversaciones/t2/mensajes", json={"texto": "2"}, headers=S100).status_code == 200
+    assert c.post("/conversaciones/t3/mensajes", json={"texto": "3"}, headers=S100).status_code == 429
+
+
+def test_health_verifica_las_dependencias():
+    from agente_soporte.grafo import Respuesta
+
+    def caida():
+        raise ConnectionError("sin base")
+
+    claves = {hash_clave("clave-100"): "S-100"}
+    sano = TestClient(crear_app(object(), claves, chequeos={"postgres": lambda: None}))
+    assert sano.get("/health").json() == {"ok": True, "postgres": "ok"}
+    roto = TestClient(crear_app(object(), claves, chequeos={"postgres": caida}))
+    r = roto.get("/health")
+    assert r.status_code == 503 and r.json() == {"ok": False, "postgres": "caído"}
+
+
+def test_las_tareas_de_arranque_corren_al_iniciar():
+    listo = threading.Event()
+    app = crear_app(object(), {}, al_arrancar=[listo.set])
+    with TestClient(app):  # dispara el lifespan
+        assert listo.wait(2)

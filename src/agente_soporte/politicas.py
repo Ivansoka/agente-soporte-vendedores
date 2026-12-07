@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import threading
 from pathlib import Path
 
 from langchain_core.embeddings import Embeddings
@@ -41,18 +42,33 @@ class BuscadorPoliticas:
         self._embeddings = embeddings
         self._umbral = umbral
         self._vectores: list[list[float]] | None = None
+        self._lock = threading.Lock()  # el precalentado y una búsqueda pueden coincidir
 
-    def buscar(self, consulta: str, k: int = 2) -> list[PoliticaEncontrada]:
-        try:
+    def _indice(self) -> list[list[float]]:
+        with self._lock:
             if self._vectores is None:
                 textos = [f"{p.titulo}\n{p.texto}" for p in self._politicas]
                 self._vectores = self._embeddings.embed_documents(textos)
+            return self._vectores
+
+    def precalentar(self) -> None:
+        """Calcula el índice antes de la primera pregunta (la API lo llama al
+        arrancar). Si falla, no pasa nada: se reintenta en la primera búsqueda."""
+        try:
+            self._indice()
+            log.info("Índice de políticas listo (%d)", len(self._politicas))
+        except Exception as e:  # noqa: BLE001
+            log.warning("No se pudo precalentar el índice de políticas: %s", e)
+
+    def buscar(self, consulta: str, k: int = 2) -> list[PoliticaEncontrada]:
+        try:
+            vectores = self._indice()
             q = self._embeddings.embed_query(consulta)
         except Exception as e:  # API de embeddings caída: error de dominio, no crash
             log.warning("Búsqueda de políticas falló: %s", e)
             raise PoliticasNoDisponibles() from e
         puntajes = sorted(
-            ((p, coseno(q, v)) for p, v in zip(self._politicas, self._vectores)),
+            ((p, coseno(q, v)) for p, v in zip(self._politicas, vectores)),
             key=lambda x: x[1], reverse=True,
         )
         return [PoliticaEncontrada(p, round(s, 3)) for p, s in puntajes[:k] if s >= self._umbral]

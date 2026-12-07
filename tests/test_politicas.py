@@ -81,3 +81,30 @@ def test_si_falla_la_busqueda_vuelve_como_error_al_llm(mp):
     msg = t.invoke({"type": "tool_call", "id": "c1", "name": t.name,
                     "args": {"consulta": "cancelar"}})
     assert msg.status == "error" and "no está disponible" in msg.content
+
+
+def test_precalentar_calcula_el_indice_una_sola_vez():
+    from agente_soporte.politicas import BuscadorPoliticas
+    from tests.fakes import EmbeddingsFalsos
+
+    class Contador(EmbeddingsFalsos):
+        llamadas = 0
+
+        def embed_documents(self, textos):
+            Contador.llamadas += 1
+            return super().embed_documents(textos)
+
+    b = BuscadorPoliticas(Contador())
+    b.precalentar()
+    b.buscar("¿puedo cancelar?")
+    assert Contador.llamadas == 1  # la búsqueda usó el índice ya calculado
+
+
+def test_precalentar_con_la_api_caida_no_rompe():
+    from agente_soporte.politicas import BuscadorPoliticas
+
+    class Caidos:
+        def embed_documents(self, textos):
+            raise ConnectionError("503")
+
+    BuscadorPoliticas(Caidos()).precalentar()  # solo loguea

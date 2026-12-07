@@ -239,6 +239,7 @@ class Agente:
         self.grafo = construir_grafo(
             modelo, marketplace, checkpointer, max_vueltas, politicas, respaldos
         )
+        self.politicas = politicas  # la API la precalienta al arrancar
         self._callbacks = callbacks or []
         self._tags = tags or []  # p. ej. ["eval"]: Langfuse los muestra como tags de la traza
         self._max_vueltas = max_vueltas

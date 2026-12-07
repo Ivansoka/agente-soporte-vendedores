@@ -30,6 +30,7 @@ Supuesto base: marketplace tipo MELI. El `seller_id` lo inyecta el sistema desde
 - Feedback del vendedor ("¿te sirvió? s/n") como score en Langfuse.
 
 ### Extras post-freeze (en orden)
+0. ~~Front~~ HECHO el 7/12 (decisión 15): HTML + JS servido por la API, no Streamlit.
 1. ~~FastAPI con auth token→seller_id~~ HECHO el 7/12 (decisión 14).
 2. Postgres: ~~checkpointer~~ y ~~adaptador de datos~~ HECHOS el 7/12 (decisiones 10 y 11) → (vectores solo en la slide).
 3. ~~Tool `metricas_ventas(periodo)`~~ HECHO el 7/12 (decisión 13).
@@ -45,7 +46,7 @@ flowchart TD
 
     llm["llm<br/>LLM (Gemini/Claude) + tools<br/>(system prompt fuera del estado)"]
     tools["tools<br/>ToolNode: ejecuta tool_calls<br/>errores → ToolMessage status=error"]
-    derivar["derivar<br/>mensaje fijo + ticket simulado<br/>tag 'derivado' en Langfuse"]
+    derivar["derivar<br/>mensaje fijo + ticket simulado<br/>score 'derivado' en Langfuse"]
 
     llm -->|"decidir: sin tool_calls"| END([END])
     llm -->|"decidir: tool_calls y vueltas < MAX"| tools
@@ -92,7 +93,7 @@ Solo `messages`. Las vueltas se **derivan** del estado (tool rounds desde el úl
 |---|---|---|
 | `llm` | Antepone el system prompt, llama al modelo con las tools, devuelve el `AIMessage` | No ejecuta tools, no decide el camino, no conoce `seller_id` |
 | `tools` | Ejecuta los `tool_calls`; cada tool lee `seller_id` de la config; errores tipados → `ToolMessage` con `status="error"` para que el LLM los explique | No reintenta (eso es del adaptador) |
-| `derivar` | Respuesta fija + ticket simulado (`seller_id`, `thread_id`, motivo) + tag en la traza | No llama al LLM |
+| `derivar` | Respuesta fija + ticket simulado (`seller_id`, `thread_id`, motivo); el score `derivado` lo registra el borde (CLI/API) | No llama al LLM |
 
 ### Arista `decidir` (después de `llm`)
 
@@ -193,6 +194,8 @@ Determinística, en código. `recursion_limit` de LangGraph queda como red de se
    - Decisión (7/12): `api.py`, segundo adaptador de entrada al lado de la CLI; solo usa el contrato `run_turn` / `resume` / `confirmacion_pendiente`. Servicio `api` en Compose (puerto 8000), mismo Postgres.
    - Auth: API key por vendedor en `Authorization: Bearer`. El `seller_id` sale de la clave, nunca del body ni de la URL (test: un `seller_id` en el body se ignora). `API_KEYS` guarda `seller:sha256(clave)`, no la clave; `python -m agente_soporte.api clave S-100` genera una. Elegida sobre JWT: menos piezas para el challenge; JWT/OAuth queda para producción.
    - Confirmación en un endpoint aparte (`POST /conversaciones/{id}/confirmacion {confirmar: bool}`): un texto como "sí" nunca confirma una acción irreversible (test). 409 si no hay nada pendiente; otro vendedor con el mismo `thread_id` también recibe 409 (la memoria es por `seller_id:thread_id`).
+   - `/health` verifica las dependencias (hoy, Postgres con `SELECT 1`): 503 si la base está caída. Un health que solo dice "ok" no sirve para que un orquestador saque de servicio una instancia que no puede atender.
+   - Bug encontrado probando el health (7/12): después de reiniciar Postgres, el pool entregaba conexiones muertas y fallaban los primeros pedidos (uno por conexión; tardó 3 en recuperarse). Fix: `check=ConnectionPool.check_connection` en el pool, que valida cada conexión al entregarla. Probado: caída → 503; vuelve → 200 en el primer pedido. Afectaba también al agente, no solo al health.
    - Errores: 401 sin clave válida, 422 validación (texto vacío, `thread_id` inválido), 503 si el modelo o un servicio falla; el servidor sigue.
    - Concurrencia (agregado el mismo 7/12):
      - **Langfuse:** un `CallbackHandler` nuevo por pedido (`Observabilidad.nuevo_handler`, `run_turn(..., callbacks=)`). Con el compartido, `last_trace_id` podía ser la traza de otro pedido en curso y el score iba a la traza equivocada. La CLI sigue con el compartido (un solo usuario).
@@ -201,3 +204,13 @@ Determinística, en código. `recursion_limit` de LangGraph queda como red de se
      - Límite: los dos últimos viven en memoria; con varias réplicas, Redis o `pg_try_advisory_lock`. HTTPS en el proxy.
      - Probado con el servidor real: B a la misma conversación → 409 mientras A respondía; cuarto pedido con tope 3 → 429 `Retry-After: 53`. Tests: trazas distintas por pedido, 409 y liberación, otra conversación no espera, 429 por vendedor y ventana.
    - Probado con Gemini + Postgres por curl: 401, confirmación, `confirmar=false` deja la orden igual, segunda confirmación → 409. 9 tests con `TestClient`.
+15. Front: chat web servido por la API
+   - Decisión (7/12): una página HTML + JS (`web/index.html`) servida en `/` por el mismo FastAPI. Habla solo con la API (no con el agente): demuestra que la API es la interfaz real. Elegida sobre Streamlit: sin dependencias ni servicios nuevos.
+   - Ingreso con la API key (en `sessionStorage`: se borra al cerrar la pestaña; 401 → vuelve al ingreso). La confirmación es una tarjeta con Confirmar / Rechazar que llama a `/confirmacion`; mientras está pendiente no se puede escribir. 409, 429 y 503 se muestran como avisos.
+   - Seguridad: el texto del modelo puede citar preguntas de compradores (terceros) → se escapa TODO el HTML y recién después se aplica un formato mínimo (negrita, listas, código). Verificado: `<script>` e `<img onerror>` quedan como texto. CSP: sin recursos externos, `connect-src 'self'`, sin iframes.
+   - Límite: la clave en `sessionStorage` es accesible para JS de la página (por eso la CSP y el escape). En producción: login con sesión en cookie `HttpOnly`.
+16. Cache y asincronismo (revisado el 7/12)
+   - **Prompt caching de Gemini — medido, no pega:** 8 llamadas de una conversación real, con prefijo idéntico (system prompt + tools + historial) de 935 a 2.230 tokens: `cache_read = 0` en todas. No se sabe si es un mínimo de tamaño mayor o el plan gratis. No se forzó cache explícito: exige prefijo mínimo, cobra almacenamiento y el ahorro posible es ≈ USD 0,0005 por llamada. Con Claude se marcaría con `cache_control`. El orden del pedido (system + tools primero, fijos) ya es el que favorece cualquier cache de prefijo.
+   - **Índice de políticas precalentado:** la API lo calcula al arrancar, en un hilo (no demora el arranque; probado: "Application startup complete" antes que "Índice de políticas listo"). Si falla, se reintenta en la primera búsqueda. Lock para que el precalentado y una búsqueda no lo calculen dos veces.
+   - **No se cachean** lecturas del marketplace (después de cancelar mostrarían el estado viejo; con una API real: TTL corto + invalidar al escribir) ni respuestas del LLM (conversacionales y con datos que cambian).
+   - **API síncrona, a propósito:** cada turno ocupa un hilo del pool de FastAPI (~40) mientras espera al LLM → ~40 turnos simultáneos por proceso. Pasar a async (`ainvoke`, `AsyncPostgresSaver`, pool async, tools async) es reescribir agente, tools, adaptadores y tests: no antes del freeze; va a producción junto con streaming de respuestas (lo que más mejora la latencia percibida).

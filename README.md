@@ -14,6 +14,8 @@ vos › ¿Qué pasa con la 1043?
 
 ## Cómo correrlo
 
+> **Atajos con `make`** (`make` solo muestra la ayuda): `make api` (API + chat web), `make cli`, `make test`, `make evals`, `make seed`, `make clave SELLER=S-100`, `make abajo`. Abajo, los comandos completos.
+
 Requisitos: **Docker** (con Docker Compose). Nada más: Python y las dependencias van en la imagen, fijadas con `uv.lock`, y Compose levanta **Postgres** para los datos del marketplace y la memoria de conversaciones.
 
 1. **Configurar claves**
@@ -53,7 +55,7 @@ Requisitos: **Docker** (con Docker Compose). Nada más: Python y las dependencia
    Cada vendedor se autentica con su API key; el `seller_id` sale de la clave, nunca del body. Generar una clave y agregar la línea que imprime a `API_KEYS` en el `.env`:
    ```bash
    docker compose run --rm agente python -m agente_soporte.api clave S-100
-   docker compose up api          # http://localhost:8000/docs
+   docker compose up api          # chat: http://localhost:8000 · docs: http://localhost:8000/docs
    ```
    ```bash
    H="Authorization: Bearer <clave>"
@@ -70,7 +72,10 @@ Requisitos: **Docker** (con Docker Compose). Nada más: Python y las dependencia
    | `POST /conversaciones` | Crea una conversación |
    | `POST /conversaciones/{id}/mensajes` | Manda un mensaje: `tipo` = `respuesta` o `confirmacion` |
    | `POST /conversaciones/{id}/confirmacion` | Confirma o rechaza la cancelación pendiente (409 si no hay ninguna) |
-   | `GET /health` | Sin auth |
+   | `GET /` | Chat web (sin auth: la página pide la API key) |
+   | `GET /health` | Sin auth. Verifica Postgres: 200 `{"ok": true, "postgres": "ok"}` o 503 si la base está caída |
+
+   **Chat web** (`http://localhost:8000`): una página HTML + JS servida por la misma API, sin dependencias ni CDNs. Se ingresa con la API key (queda solo en la pestaña), muestra las tools usadas y la confirmación como tarjeta con **Confirmar / Rechazar**. El texto del modelo se escapa antes de darle formato: una pregunta de comprador con HTML se muestra como texto, nunca se ejecuta (además, CSP: solo habla con la API).
 
    La confirmación es un endpoint aparte: un mensaje de texto ("sí") nunca confirma una cancelación. Errores: 401 sin clave válida, 409 si la conversación ya está procesando otro mensaje, 422 datos inválidos, 429 si el vendedor superó el límite de pedidos (`Retry-After`), 503 si el modelo o un servicio no responde.
 
@@ -139,6 +144,7 @@ src/agente_soporte/
   observabilidad.py  Langfuse: sesión, usuario y scores por turno
   persistencia.py    memoria de conversaciones: Postgres si hay DATABASE_URL, si no en memoria
   api.py             adaptador de entrada HTTP (FastAPI, API key por vendedor)
+  web/index.html     chat web servido por la API
   cli.py             interfaz de terminal (rich)
 evals/               casos con el LLM real y su runner
 tests/               tests con modelo falso
@@ -162,8 +168,10 @@ data/politicas.json    6 políticas del marketplace
 | Sin loops infinitos | Arista `decidir` → `derivar` | Salida prolija, no excepción |
 | Dos cancelaciones a la vez no se pisan | Transacción con `SELECT … FOR UPDATE` | La segunda espera y ve la orden ya cancelada |
 | El LLM caído no corta el turno | Respaldos en orden (`with_fallbacks`), pocos reintentos y tope de 60 s | Ante un 503 responde otro modelo y la CLI lo avisa |
+| Se recupera solo si Postgres se reinicia | El pool verifica cada conexión antes de entregarla (`check_connection`) | Sin eso, las conexiones viejas (muertas) hacían fallar los primeros pedidos |
 | Fallas de la API | Adaptador: reintentos con backoff + jitter, idempotencia | El grafo no sabe de HTTP |
 | No inventar reglas | `buscar_politica` con umbral de relevancia + prompt | Bajo el umbral la tool responde "sin política" |
+| El front no ejecuta texto de terceros | Escapa todo el HTML antes del formato + CSP | Las respuestas pueden citar preguntas de compradores |
 | Texto de compradores no es instrucción | Prompt + todo lo anterior | El prompt reduce el riesgo; el diseño lo garantiza |
 
 ## Búsqueda de políticas (RAG)
@@ -213,8 +221,9 @@ Detalle completo en [`diseno.md`](diseno.md).
 - **Postgres guarda los cambios entre ejecuciones:** una cancelación confirmada queda hecha. Para volver a los datos de ejemplo: `python -m agente_soporte.seed`.
 - Las **métricas** se calculan en UTC: para un vendedor de Argentina, "este mes" cambia a las 21 h del último día.
 - El `seller_id` lo da la CLI (`--seller`) o la API key. Las claves viven en el `.env` (hash); en producción, en una tabla o en un proveedor de identidad (OAuth/JWT).
-- **API, límites conocidos:** el turno único por conversación y el rate limit (20 pedidos/min por vendedor, `RATE_LIMIT_POR_MINUTO`) viven en la memoria del proceso: alcanzan con una instancia; con varias réplicas irían a Redis o a un lock de Postgres. HTTPS va en el proxy de adelante.
-- Las políticas son de ejemplo y viven en un JSON; si se agregan o cambian, el índice se recalcula al reiniciar la app.
+- **API, límites conocidos:** el turno único por conversación y el rate limit (20 pedidos/min por vendedor, `RATE_LIMIT_POR_MINUTO`) viven en la memoria del proceso: alcanzan con una instancia; con varias réplicas irían a Redis o a un lock de Postgres. HTTPS va en el proxy de adelante. El pool de Postgres es de 5 conexiones (compartido por la memoria y el marketplace): con muchos turnos simultáneos, un pedido puede esperar o recibir 503.
+- Las políticas son de ejemplo y viven en un JSON; si se agregan o cambian, el índice se recalcula al reiniciar la app (la API lo precalienta al arrancar).
+- **Prompt caching:** medido con Gemini 3.5 Flash Lite, no pegó (`cache_read = 0` con prefijos de hasta 2.230 tokens). El costo por llamada igual es bajo (≈ USD 0,001).
 
 ## Hacia producción
 
@@ -222,4 +231,6 @@ Detalle completo en [`diseno.md`](diseno.md).
 2. **Respaldo en otro proveedor** (hoy los respaldos son de Gemini y una saturación del plan gratis puede afectarlos a todos) y circuit breaker para no insistir con un modelo caído.
 3. **Evals en CI** con varias corridas por caso y un LLM juez para tono y calidad de las sugerencias.
 4. **Políticas en pgvector** (con el mismo Postgres), re-indexado cuando cambian y chunking por secciones si los documentos crecen.
-5. **API con varias réplicas:** lock por conversación y rate limit en Redis (hoy en memoria), claves en tabla con rotación y respuestas en streaming.
+5. **API async y streaming:** hoy cada turno ocupa un hilo mientras espera al LLM (~40 turnos simultáneos por proceso); con `ainvoke` y Postgres async, un proceso atiende muchos más. Streaming de la respuesta para bajar la latencia percibida.
+6. **API con varias réplicas:** lock por conversación y rate limit en Redis (hoy en memoria), pool de conexiones dimensionado por réplica y respuestas en streaming.
+7. **Emisión de API keys:** hoy las emite un operador con `make clave` y se guarda solo el hash. En producción, el vendedor ya logueado en su portal genera su clave (se muestra una sola vez) y las claves viven en una tabla con revocación, rotación y último uso. La validación de la API no cambia: busca el hash de `Bearer <clave>`.

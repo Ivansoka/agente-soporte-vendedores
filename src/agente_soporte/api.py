@@ -11,7 +11,7 @@ con el contrato del agente (run_turn / resume / confirmacion_pendiente).
   Los dos últimos viven en memoria: alcanzan con UNA instancia. Con varias
   réplicas irían a Redis o a un lock de Postgres.
 
-    docker compose up api                                 (http://localhost:8000/docs)
+    docker compose up api            chat: http://localhost:8000 · docs: /docs
     docker compose run --rm agente python -m agente_soporte.api clave S-100
 """
 
@@ -31,7 +31,10 @@ from collections.abc import Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from typing import Any, Literal
 
+from pathlib import Path as Ruta
+
 from fastapi import Depends, FastAPI, HTTPException, Path
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
@@ -41,6 +44,10 @@ from agente_soporte.modelos import ErrorConfiguracion
 log = logging.getLogger(__name__)
 
 ThreadId = Path(pattern=r"^[A-Za-z0-9_-]{1,64}$")
+PAGINA = Ruta(__file__).parent / "web" / "index.html"
+# El front no carga nada externo y solo habla con esta API.
+CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+       "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 
 # ---------- Claves ----------
@@ -85,6 +92,11 @@ class TurnosEnCurso:
         finally:
             with self._lock:
                 self._ocupadas.discard(clave)
+
+
+class Limitado(Exception):
+    def __init__(self, espera: float):
+        self.espera = espera
 
 
 class LimitePorVendedor:
@@ -152,13 +164,19 @@ def crear_app(
     observador: Any = None,
     limite_por_minuto: int = 20,
     reloj: Callable[[], float] = time.monotonic,
+    chequeos: dict[str, Callable[[], None]] | None = None,
+    al_arrancar: list[Callable[[], None]] | None = None,
 ) -> FastAPI:
-    """Las piezas entran por parámetro: los tests pasan un agente con modelo falso."""
+    """Las piezas entran por parámetro: los tests pasan un agente con modelo falso.
+    `chequeos`: dependencias que /health verifica (nombre → función que falla si está caída).
+    `al_arrancar`: tareas de precalentado; corren en un hilo, sin demorar el arranque."""
     en_curso = TurnosEnCurso()
     limite = LimitePorVendedor(limite_por_minuto, reloj)
 
     @asynccontextmanager
     async def ciclo(_app: FastAPI):
+        for tarea in al_arrancar or []:
+            threading.Thread(target=tarea, daemon=True).start()
         yield
         if observador is not None and hasattr(observador, "cerrar"):
             observador.cerrar()  # mandar las trazas pendientes a Langfuse
@@ -177,18 +195,22 @@ def crear_app(
         seller: str, thread_id: str, fn: Callable[[list | None], Resultado],
         confirmacion: str | None = None,
     ) -> Salida:
-        espera = limite.registrar(seller)
-        if espera is not None:
-            raise HTTPException(429, "Demasiados pedidos. Probá de nuevo en un momento.",
-                                headers={"Retry-After": str(math.ceil(espera))})
         # Handler propio del pedido: el score va a SU traza aunque haya otros en curso.
         handler = observador.nuevo_handler() if hasattr(observador, "nuevo_handler") else None
         try:
+            # Primero la conversación y después el cupo: un 409 no gasta cupo
+            # (no llegó a usar el LLM).
             with en_curso.tomar(f"{seller}:{thread_id}"):
+                espera = limite.registrar(seller)
+                if espera is not None:
+                    raise Limitado(espera)
                 r = fn([handler] if handler is not None else None)
         except ConversacionOcupada:
             raise HTTPException(409, "Esta conversación ya está procesando otro mensaje. "
                                      "Esperá la respuesta.") from None
+        except Limitado as e:
+            raise HTTPException(429, "Demasiados pedidos. Probá de nuevo en un momento.",
+                                headers={"Retry-After": str(math.ceil(e.espera))}) from None
         except Exception as e:  # noqa: BLE001 — un error no tira el servidor
             log.warning("Error en el turno: %s: %s", type(e).__name__, str(e)[:200])
             log.debug("Detalle", exc_info=True)
@@ -200,9 +222,26 @@ def crear_app(
             observador.registrar(r, confirmacion, handler=handler)
         return _salida(r)
 
+    @app.get("/", include_in_schema=False)
+    def front() -> FileResponse:
+        """Chat web: la misma API, desde el navegador (la clave la pone el vendedor)."""
+        return FileResponse(PAGINA, headers={"Content-Security-Policy": CSP,
+                                             "X-Content-Type-Options": "nosniff"})
+
     @app.get("/health")
-    def health() -> dict:
-        return {"ok": True}
+    def health() -> JSONResponse:
+        # Verifica las dependencias, no solo que el proceso responda: con la
+        # base caída, la API no puede atender y tiene que decirlo (503).
+        estado = {}
+        for nombre, chequear in (chequeos or {}).items():
+            try:
+                chequear()
+                estado[nombre] = "ok"
+            except Exception as e:  # noqa: BLE001
+                log.warning("Health: %s caído (%s)", nombre, type(e).__name__)
+                estado[nombre] = "caído"
+        ok = all(v == "ok" for v in estado.values())
+        return JSONResponse({"ok": ok, **estado}, status_code=200 if ok else 503)
 
     @app.post("/conversaciones", status_code=201)
     def nueva_conversacion(seller: str = Depends(vendedor)) -> Conversacion:
@@ -244,10 +283,22 @@ def app_desde_env() -> FastAPI:
             "Falta API_KEYS en el .env. Generá una con: "
             "python -m agente_soporte.api clave S-100"
         )
+    from agente_soporte.persistencia import pool_postgres
+
     obs = Observabilidad.desde_env()
     agente = crear_agente(callbacks=[])  # el handler de Langfuse va por pedido
+    pool = pool_postgres()  # el mismo pool del agente (cacheado por URL)
+    chequeos = {"postgres": lambda: _ping(pool)} if pool is not None else {}
     return crear_app(agente, claves, obs,
-                     limite_por_minuto=int(os.getenv("RATE_LIMIT_POR_MINUTO", "20")))
+                     limite_por_minuto=int(os.getenv("RATE_LIMIT_POR_MINUTO", "20")),
+                     chequeos=chequeos,
+                     # La primera pregunta de políticas no paga el cálculo del índice.
+                     al_arrancar=[agente.politicas.precalentar] if agente.politicas else [])
+
+
+def _ping(pool) -> None:
+    with pool.connection(timeout=2) as conn:
+        conn.execute("SELECT 1")
 
 
 def main() -> None:

@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Soporte para vendedores</title>
+<style>
+  :root { --fondo:#f4f5f7; --panel:#fff; --borde:#dfe1e6; --texto:#1f2328; --suave:#6b7280;
+          --primario:#2563eb; --vendedor:#e8f0fe; --peligro:#b42318; --aviso:#fff7e6; --ok:#067647; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--fondo); color:var(--texto); }
+  header { display:flex; align-items:center; gap:12px; padding:12px 20px; background:var(--panel); border-bottom:1px solid var(--borde); }
+  header h1 { font-size:16px; margin:0; flex:1; }
+  header .info { color:var(--suave); font-size:13px; }
+  button { font:inherit; border:1px solid var(--borde); background:var(--panel); border-radius:8px; padding:7px 14px; cursor:pointer; }
+  button.primario { background:var(--primario); border-color:var(--primario); color:#fff; }
+  button.peligro { background:var(--peligro); border-color:var(--peligro); color:#fff; }
+  button:disabled { opacity:.5; cursor:default; }
+  main { max-width:820px; margin:0 auto; height:calc(100vh - 57px); display:flex; flex-direction:column; }
+  #ingreso { max-width:420px; margin:12vh auto; background:var(--panel); border:1px solid var(--borde); border-radius:12px; padding:28px; }
+  #ingreso h2 { margin:0 0 6px; font-size:18px; }
+  #ingreso p { color:var(--suave); margin:0 0 16px; font-size:14px; }
+  input, textarea { font:inherit; width:100%; border:1px solid var(--borde); border-radius:8px; padding:9px 11px; background:#fff; }
+  #chat { flex:1; overflow-y:auto; padding:20px; display:flex; flex-direction:column; gap:12px; }
+  .msg { max-width:85%; padding:10px 14px; border-radius:12px; background:var(--panel); border:1px solid var(--borde); }
+  .msg.vendedor { align-self:flex-end; background:var(--vendedor); border-color:#c9dafc; white-space:pre-wrap; }
+  .msg.derivado { background:var(--aviso); border-color:#f5d48a; }
+  .msg.sistema { align-self:center; background:transparent; border:none; color:var(--suave); font-size:13px; text-align:center; }
+  .msg.sistema.error { color:var(--peligro); }
+  .msg p { margin:0 0 8px; } .msg p:last-child, .msg ul:last-child { margin-bottom:0; }
+  .msg ul { margin:0 0 8px; padding-left:20px; }
+  .msg code { background:#f0f1f3; padding:1px 5px; border-radius:4px; }
+  .tools { margin-top:8px; display:flex; flex-wrap:wrap; gap:6px; }
+  .tools span { font-size:12px; color:var(--suave); background:#f0f1f3; border-radius:20px; padding:2px 9px; }
+  .confirmar { border:2px solid var(--peligro); background:#fff; }
+  .confirmar h3 { margin:0 0 8px; font-size:15px; color:var(--peligro); }
+  .confirmar table { border-collapse:collapse; margin-bottom:12px; }
+  .confirmar td { padding:2px 14px 2px 0; } .confirmar td:first-child { color:var(--suave); }
+  .confirmar .botones { display:flex; gap:8px; }
+  .resuelta { color:var(--suave); font-size:13px; margin-top:8px; }
+  #pensando { color:var(--suave); font-size:13px; padding:0 20px 8px; visibility:hidden; }
+  #pensando.si { visibility:visible; }
+  form#envio { display:flex; gap:8px; padding:12px 20px 20px; }
+  form#envio textarea { resize:none; height:44px; }
+  .oculto { display:none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Soporte para vendedores</h1>
+  <span class="info" id="info"></span>
+  <button id="nueva" class="oculto">Nueva conversación</button>
+  <button id="salir" class="oculto">Salir</button>
+</header>
+
+<section id="ingreso">
+  <h2>Ingresar</h2>
+  <p>Pegá tu API key de vendedor. Se guarda solo en esta pestaña.</p>
+  <form id="form-ingreso">
+    <input id="clave" type="password" autocomplete="off" placeholder="API key" required>
+    <div style="margin-top:12px; display:flex; justify-content:space-between; align-items:center">
+      <span id="error-ingreso" style="color:var(--peligro); font-size:13px"></span>
+      <button class="primario" type="submit">Entrar</button>
+    </div>
+  </form>
+</section>
+
+<main id="app" class="oculto">
+  <div id="chat"></div>
+  <div id="pensando">pensando…</div>
+  <form id="envio">
+    <textarea id="texto" placeholder="Escribí tu consulta… (Enter envía, Shift+Enter nueva línea)" maxlength="4000"></textarea>
+    <button class="primario" id="enviar" type="submit">Enviar</button>
+  </form>
+</main>
+
+<script>
+"use strict";
+// Habla SOLO con la API (mismo origen). La clave va en el header Authorization.
+const $ = (id) => document.getElementById(id);
+let clave = sessionStorage.getItem("clave");
+let threadId = null;
+let ocupado = false, pendiente = false;
+
+// ---------- Texto seguro ----------
+// El texto del modelo puede incluir contenido de compradores (terceros):
+// primero se escapa TODO el HTML y recién después se aplica un formato mínimo.
+function escapar(s) {
+  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+function formato(texto) {
+  const lineas = escapar(texto).split("\n");
+  let html = "", lista = false, parrafo = [];
+  const cerrarParrafo = () => { if (parrafo.length) { html += "<p>" + parrafo.join("<br>") + "</p>"; parrafo = []; } };
+  const inline = (s) => s.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>").replace(/`([^`]+)`/g, "<code>$1</code>");
+  for (const l of lineas) {
+    const item = l.match(/^\s*(?:[-*•]|\d+\.)\s+(.*)$/);
+    if (item) { cerrarParrafo(); if (!lista) { html += "<ul>"; lista = true; } html += "<li>" + inline(item[1]) + "</li>"; continue; }
+    if (lista) { html += "</ul>"; lista = false; }
+    if (l.trim() === "") cerrarParrafo(); else parrafo.push(inline(l.replace(/^#+\s*/, "")));
+  }
+  cerrarParrafo(); if (lista) html += "</ul>";
+  return html;
+}
+
+// ---------- Chat ----------
+function agregar(clase, html) {
+  const div = document.createElement("div");
+  div.className = "msg " + clase;
+  div.innerHTML = html;
+  $("chat").appendChild(div);
+  $("chat").scrollTop = $("chat").scrollHeight;
+  return div;
+}
+const sistema = (texto, error = false) => agregar("sistema" + (error ? " error" : ""), escapar(texto));
+const chips = (tools) => tools.length ? '<div class="tools">' + tools.map((t) => "<span>🔧 " + escapar(t) + "</span>").join("") + "</div>" : "";
+
+function estado(nuevoOcupado) {
+  ocupado = nuevoOcupado;
+  $("pensando").classList.toggle("si", ocupado);
+  $("enviar").disabled = $("texto").disabled = ocupado || pendiente;
+  // Cambiar de conversación a mitad de un pedido haría que la respuesta (o la
+  // confirmación) aparezca en la conversación nueva.
+  $("nueva").disabled = $("salir").disabled = ocupado;
+}
+
+async function api(ruta, cuerpo) {
+  const r = await fetch(ruta, {
+    method: "POST",
+    headers: { "Authorization": "Bearer " + clave, "Content-Type": "application/json" },
+    body: cuerpo ? JSON.stringify(cuerpo) : undefined,
+  });
+  const datos = await r.json().catch(() => ({}));
+  if (r.status === 401) { salir("Tu API key no es válida."); throw new Error("401"); }
+  if (!r.ok) {
+    let msg = typeof datos.detail === "string" ? datos.detail : "Error " + r.status;
+    if (r.status === 429) msg += " (podés reintentar en " + (r.headers.get("Retry-After") || "unos") + " s)";
+    if (r.status === 422) msg = "El mensaje no es válido.";
+    throw Object.assign(new Error(msg), { mostrar: true });
+  }
+  return datos;
+}
+
+function mostrar(salida) {
+  if (salida.tipo === "confirmacion") return mostrarConfirmacion(salida);
+  agregar(salida.derivado ? "derivado" : "agente", formato(salida.texto || "") + chips(salida.tools));
+}
+
+function mostrarConfirmacion(s) {
+  pendiente = true; estado(ocupado);
+  const o = s.orden || {};
+  const filas = ["order_id", "estado", "producto", "cantidad", "total"]
+    .map((k) => "<tr><td>" + k + "</td><td>" + escapar(String(o[k] ?? "")) + "</td></tr>").join("")
+    + "<tr><td>motivo</td><td>" + escapar(s.motivo || "") + "</td></tr>";
+  const tarjeta = agregar("confirmar",
+    "<h3>⚠ Confirmar cancelación</h3><table>" + filas + "</table>" +
+    '<div class="botones"><button class="peligro">Confirmar</button><button>Rechazar</button></div>' + chips(s.tools));
+  const [si, no] = tarjeta.querySelectorAll(".botones button");
+  const responder = async (confirmar) => {
+    si.disabled = no.disabled = true;
+    estado(true);
+    try {
+      const r = await api("/conversaciones/" + threadId + "/confirmacion", { confirmar });
+      tarjeta.querySelector(".botones").outerHTML = '<div class="resuelta">' + (confirmar ? "Confirmaste la cancelación." : "Rechazaste la cancelación.") + "</div>";
+      pendiente = false;
+      mostrar(r);
+    } catch (e) {
+      if (e.mostrar) sistema(e.message, true);
+      si.disabled = no.disabled = false;
+    } finally { estado(false); }
+  };
+  si.onclick = () => responder(true);
+  no.onclick = () => responder(false);
+}
+
+async function enviar(ev) {
+  ev.preventDefault();
+  const texto = $("texto").value.trim();
+  if (!texto || ocupado || pendiente) return;
+  agregar("vendedor", escapar(texto));
+  $("texto").value = "";
+  estado(true);
+  try { mostrar(await api("/conversaciones/" + threadId + "/mensajes", { texto })); }
+  catch (e) { if (e.mostrar) sistema(e.message, true); }
+  finally { estado(false); $("texto").focus(); }
+}
+
+async function nuevaConversacion() {
+  const r = await api("/conversaciones");
+  threadId = r.thread_id;
+  pendiente = false;
+  $("chat").innerHTML = "";
+  $("info").textContent = "conversación " + threadId;
+  sistema("Conversación nueva. Probá: «¿Qué pasa con la 1043?», «¿Cómo me fue este mes?» o «¿Tengo preguntas sin responder?»");
+  estado(false);
+  $("texto").focus();
+}
+
+async function entrar(ev) {
+  if (ev) ev.preventDefault();
+  clave = clave || $("clave").value.trim();
+  $("error-ingreso").textContent = "";
+  try {
+    await nuevaConversacion();  // también valida la clave
+    sessionStorage.setItem("clave", clave);
+    $("ingreso").classList.add("oculto");
+    ["app", "nueva", "salir"].forEach((id) => $(id).classList.remove("oculto"));
+  } catch (e) { if (e.mostrar) $("error-ingreso").textContent = e.message; }
+}
+
+function salir(motivo) {
+  sessionStorage.removeItem("clave");
+  clave = null; threadId = null; pendiente = false;
+  $("clave").value = ""; $("info").textContent = "";
+  $("ingreso").classList.remove("oculto");
+  ["app", "nueva", "salir"].forEach((id) => $(id).classList.add("oculto"));
+  $("error-ingreso").textContent = motivo || "";
+}
+
+$("form-ingreso").onsubmit = entrar;
+$("envio").onsubmit = enviar;
+$("texto").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) enviar(e); };
+$("nueva").onclick = () => nuevaConversacion().catch((e) => e.mostrar && sistema(e.message, true));
+$("salir").onclick = () => salir();
+if (clave) entrar();
+</script>
+</body>
+</html>
