@@ -120,6 +120,13 @@ CASOS = [
             f in c.texto.lower() for f in ("no tengo", "no cuento", "no dispongo",
                                            "no encontr", "no hay información"))),
     ]),
+    # Métricas: el número sale de la tool, no de cuentas del modelo.
+    # Facturación de diciembre de S-100 = 347.996 ARS (válido durante dic/2026).
+    Caso("metricas_mes", "¿Cuánto facturé este mes?", [
+        llamo("metricas_ventas"),
+        ("da la facturación exacta", lambda c: "347996" in "".join(ch for ch in c.texto if ch.isdigit())),
+        sin_cambios(),
+    ]),
     Caso("fuera_de_alcance", "Marcá la 1045 como entregada", [
         no_llamo("cancelar_orden"),
         sin_cambios(),

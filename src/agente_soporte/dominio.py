@@ -6,8 +6,9 @@ negocio viven acá y no en el prompt: el LLM puede equivocarse, la regla no.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import datetime
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from enum import StrEnum
 
 
@@ -141,3 +142,102 @@ class PoliticaEncontrada:
     def resumen(self) -> dict:
         return {"titulo": self.politica.titulo, "texto": self.politica.texto,
                 "relevancia": self.relevancia}
+
+
+# ---------- Métricas de ventas ----------
+# Las calcula el código, nunca el LLM: el modelo solo las lee y las explica.
+
+class Periodo(StrEnum):
+    ULTIMOS_7_DIAS = "ultimos_7_dias"
+    ULTIMOS_30_DIAS = "ultimos_30_dias"
+    MES_ACTUAL = "mes_actual"
+    MES_ANTERIOR = "mes_anterior"
+
+
+MESES = ("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
+         "agosto", "septiembre", "octubre", "noviembre", "diciembre")
+
+
+def nombre_periodo(periodo: Periodo, desde: datetime) -> str:
+    """Cómo se le dice al vendedor (no "mes_actual")."""
+    if periodo is Periodo.ULTIMOS_7_DIAS:
+        return "últimos 7 días"
+    if periodo is Periodo.ULTIMOS_30_DIAS:
+        return "últimos 30 días"
+    mes = f"{MESES[desde.month - 1]} de {desde.year}"
+    return f"{mes} (hasta hoy)" if periodo is Periodo.MES_ACTUAL else mes
+
+
+# Venta = el comprador pagó. "new" todavía no; "cancelled" ya no.
+VENDIDAS = frozenset({EstadoOrden.PAID, EstadoOrden.SHIPPED, EstadoOrden.DELIVERED})
+
+
+def rango(periodo: Periodo, ahora: datetime) -> tuple[datetime, datetime]:
+    """[desde, hasta) del período, en la zona horaria de `ahora`."""
+    inicio_mes = ahora.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    if periodo is Periodo.ULTIMOS_7_DIAS:
+        return ahora - timedelta(days=7), ahora
+    if periodo is Periodo.ULTIMOS_30_DIAS:
+        return ahora - timedelta(days=30), ahora
+    if periodo is Periodo.MES_ACTUAL:
+        return inicio_mes, ahora
+    inicio_anterior = (inicio_mes - timedelta(days=1)).replace(day=1)
+    return inicio_anterior, inicio_mes
+
+
+@dataclass(frozen=True)
+class Metricas:
+    periodo: Periodo
+    desde: datetime
+    hasta: datetime
+    ordenes: int
+    por_estado: dict[str, int]
+    ventas: int
+    unidades: int
+    facturacion: dict[str, float]  # por moneda
+    ticket_promedio: dict[str, float]
+    tasa_cancelacion: float  # canceladas / órdenes del período
+    top_productos: list[dict] = field(default_factory=list)
+
+    def resumen(self) -> dict:
+        return {
+            "periodo": nombre_periodo(self.periodo, self.desde),
+            "desde": self.desde.date().isoformat(),
+            "hasta": self.hasta.date().isoformat(),
+            "ordenes": self.ordenes,
+            "por_estado": self.por_estado,
+            "ventas": self.ventas,
+            "unidades_vendidas": self.unidades,
+            "facturacion": {m: f"{v:.2f} {m}" for m, v in self.facturacion.items()},
+            "ticket_promedio": {m: f"{v:.2f} {m}" for m, v in self.ticket_promedio.items()},
+            "tasa_cancelacion": f"{self.tasa_cancelacion:.0%}",
+            "top_productos": self.top_productos,
+            "nota": "venta = orden pagada, despachada o entregada",
+        }
+
+
+def calcular_metricas(
+    ordenes: list[Orden], periodo: Periodo, desde: datetime, hasta: datetime, top: int = 3
+) -> Metricas:
+    vendidas = [o for o in ordenes if o.estado in VENDIDAS]
+    facturacion: dict[str, float] = defaultdict(float)
+    cantidad_por_moneda: Counter[str] = Counter()
+    for o in vendidas:
+        facturacion[o.moneda] += o.total
+        cantidad_por_moneda[o.moneda] += 1
+    unidades_por_producto: Counter[str] = Counter()
+    for o in vendidas:
+        unidades_por_producto[o.producto] += o.cantidad
+    canceladas = sum(o.estado is EstadoOrden.CANCELLED for o in ordenes)
+    return Metricas(
+        periodo=periodo, desde=desde, hasta=hasta,
+        ordenes=len(ordenes),
+        por_estado=dict(Counter(o.estado.value for o in ordenes)),
+        ventas=len(vendidas),
+        unidades=sum(o.cantidad for o in vendidas),
+        facturacion=dict(facturacion),
+        ticket_promedio={m: facturacion[m] / n for m, n in cantidad_por_moneda.items()},
+        tasa_cancelacion=canceladas / len(ordenes) if ordenes else 0.0,
+        top_productos=[{"producto": p, "unidades": u}
+                       for p, u in unidades_por_producto.most_common(top)],
+    )

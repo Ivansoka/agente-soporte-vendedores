@@ -15,14 +15,20 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from datetime import datetime, timezone
-from typing import Annotated
+from typing import Annotated, Literal
 
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, InjectedToolCallId, ToolException, tool
 from langgraph.prebuilt import InjectedState
 from langgraph.types import interrupt
 
-from agente_soporte.dominio import ErrorDominio, validar_cancelacion
+from agente_soporte.dominio import (
+    ErrorDominio,
+    Periodo,
+    calcular_metricas,
+    rango,
+    validar_cancelacion,
+)
 from agente_soporte.puertos import MarketplaceClient, PolicyRetriever
 
 RESPUESTAS_SI = {"s", "si", "sí", "y", "yes"}
@@ -130,6 +136,23 @@ def crear_tools(
         return _json({"resultado": "cancelada", "orden": cancelada.resumen()})
 
     @tool
+    def metricas_ventas(
+        periodo: Literal["ultimos_7_dias", "ultimos_30_dias", "mes_actual", "mes_anterior"],
+        config: RunnableConfig,
+    ) -> str:
+        """Métricas de ventas del vendedor en un período: órdenes por estado,
+        ventas, unidades, facturación, ticket promedio, tasa de cancelación y
+        productos más vendidos. Los números ya vienen calculados: usalos tal
+        cual, no hagas cuentas."""
+        p = Periodo(periodo)
+        desde, hasta = rango(p, ahora())
+        try:
+            ordenes = marketplace.ordenes_del_periodo(seller_id_de(config), desde, hasta)
+        except ErrorDominio as e:
+            raise ToolException(str(e)) from e
+        return _json(calcular_metricas(ordenes, p, desde, hasta).resumen())
+
+    @tool
     def buscar_politica(consulta: str) -> str:
         """Busca en las políticas del marketplace: cancelaciones, devoluciones,
         plazos de despacho, reclamos, preguntas de compradores y reputación.
@@ -147,7 +170,7 @@ def crear_tools(
             })
         return _json({"politicas": [p.resumen() for p in encontradas]})
 
-    tools = [consultar_orden, preguntas_pendientes, cancelar_orden]
+    tools = [consultar_orden, preguntas_pendientes, cancelar_orden, metricas_ventas]
     if politicas is not None:
         tools.append(buscar_politica)
     for t in tools:

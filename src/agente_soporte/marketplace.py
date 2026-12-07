@@ -184,6 +184,14 @@ class MarketplaceSimulado:
 
         return self._llamar("preguntas_pendientes", op)
 
+    def ordenes_del_periodo(self, seller_id: str, desde: datetime, hasta: datetime) -> list[Orden]:
+        def op() -> list[Orden]:
+            self._red_antes()
+            return [o for o in self._ordenes.values()
+                    if o.seller_id == seller_id and desde <= o.creada < hasta]
+
+        return self._llamar("ordenes_del_periodo", op)
+
     # --- internos ---
 
     def _llamar(self, operacion: str, fn: Callable[[], T]) -> T:

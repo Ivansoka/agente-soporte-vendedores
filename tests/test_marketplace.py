@@ -100,6 +100,15 @@ def test_preguntas_respeta_el_limite(cliente):
     assert len(mp.preguntas_pendientes("S-100", limit=2)) == 2
 
 
+def test_ordenes_del_periodo_filtra_vendedor_y_fechas(cliente):
+    from datetime import datetime, timezone
+
+    mp, _ = cliente()
+    diciembre = (datetime(2026, 12, 1, tzinfo=timezone.utc), datetime(2027, 1, 1, tzinfo=timezone.utc))
+    ids = sorted(o.id for o in mp.ordenes_del_periodo("S-100", *diciembre))
+    assert ids == ["1043", "1044", "1045", "1048", "1049"]  # sin noviembre ni S-200
+
+
 # ---------- Cancelación ----------
 
 def test_cancelar_orden_pagada(cliente):

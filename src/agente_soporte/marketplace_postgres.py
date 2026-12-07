@@ -63,7 +63,7 @@ CREATE TABLE IF NOT EXISTS {e}.ordenes (
     creada      timestamptz NOT NULL,
     actualizada timestamptz NOT NULL
 );
-CREATE INDEX IF NOT EXISTS ordenes_seller_idx ON {e}.ordenes (seller_id);
+CREATE INDEX IF NOT EXISTS ordenes_seller_creada_idx ON {e}.ordenes (seller_id, creada);
 CREATE TABLE IF NOT EXISTS {e}.preguntas (
     id         text PRIMARY KEY,
     seller_id  text NOT NULL,
@@ -161,6 +161,18 @@ class MarketplacePostgres:
                 ).fetchall()
             return priorizar_preguntas([_pregunta(f) for f in filas])[:limit]
         return self._llamar("preguntas_pendientes", op)
+
+    def ordenes_del_periodo(self, seller_id: str, desde: datetime, hasta: datetime) -> list[Orden]:
+        def op() -> list[Orden]:
+            red_simulada(self._fallas, self._dormir)
+            with self._pool.connection() as conn:
+                filas = conn.execute(
+                    f"SELECT * FROM {self._e}.ordenes "
+                    "WHERE seller_id = %s AND creada >= %s AND creada < %s",
+                    (seller_id, desde, hasta),
+                ).fetchall()
+            return [_orden(f) for f in filas]
+        return self._llamar("ordenes_del_periodo", op)
 
     def cancelar_orden(
         self, seller_id: str, order_id: str, motivo: str, idempotency_key: str

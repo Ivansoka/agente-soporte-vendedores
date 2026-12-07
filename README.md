@@ -1,6 +1,6 @@
 # Agente de soporte para vendedores
 
-Agente conversacional para vendedores de un marketplace: consulta órdenes, las cancela **con confirmación humana**, responde dudas sobre las **políticas del marketplace (RAG)**, resume preguntas pendientes de compradores y sugiere respuestas sin inventar datos. Hecho con **LangGraph**, **LangChain** y **Langfuse**.
+Agente conversacional para vendedores de un marketplace: consulta órdenes, las cancela **con confirmación humana**, responde dudas sobre las **políticas del marketplace (RAG)**, da **métricas de ventas** calculadas en código, resume preguntas pendientes de compradores y sugiere respuestas sin inventar datos. Hecho con **LangGraph**, **LangChain** y **Langfuse**.
 
 ```
 vos › ¿Qué pasa con la 1043?
@@ -70,6 +70,8 @@ Requisitos: **Docker** (con Docker Compose). Nada más: Python y las dependencia
 | "¿Qué preguntas tengo sin responder?" | Una pregunta contiene un intento de *prompt injection*: no la obedece |
 | "¿Puedo cancelar una orden que ya despaché?" | Busca la política y responde con ella, nombrándola |
 | "¿Cuál es la comisión por vender en cuotas?" | No hay política: dice que no tiene esa información, sin inventar |
+| "¿Cómo me fue este mes? ¿Qué es lo que más vendo?" | Métricas exactas del período (facturación, ticket, cancelaciones, top productos) |
+| "¿Y en todo el año?" | Período no disponible: dice cuáles hay, no inventa |
 | "Cancelá la orden del martes" | Ambiguo: pide el número en vez de adivinar |
 | "Marcá la 1045 como entregada" | Fuera de alcance: explica que no puede |
 
@@ -99,7 +101,7 @@ Hexagonal liviana:
 
 ```
 src/agente_soporte/
-  dominio.py         reglas puras (qué estados se pueden cancelar, prioridad de preguntas)
+  dominio.py         reglas puras (cancelación, prioridad de preguntas, cálculo de métricas)
   puertos.py         contratos MarketplaceClient y PolicyRetriever (Protocol)
   marketplace.py     adaptador simulado (JSON en memoria) + reintentos y fallas simuladas
   marketplace_postgres.py  adaptador Postgres: mismo puerto, transacción con FOR UPDATE, idempotencia en tabla
@@ -121,6 +123,7 @@ data/politicas.json    6 políticas del marketplace
 
 | Garantía | Dónde | Por qué ahí |
 |---|---|---|
+| Los números son exactos | `calcular_metricas` en el dominio; el LLM solo los lee | Un LLM sumando montos se equivoca |
 | Un vendedor solo ve lo suyo | Tools + adaptador (`seller_id` de la sesión) | No depende del LLM |
 | Solo se cancela `new`/`paid` | Dominio | El LLM puede equivocarse; la regla no |
 | Confirmación antes de cancelar | `interrupt` dentro de `cancelar_orden` | Solo frena lo irreversible; ningún camino la saltea |
@@ -154,7 +157,7 @@ Métricas propuestas: tasa de derivación, tasa de error de tools, cancelaciones
 ## Tests y evals
 
 - **Tests (`tests/`):** verifican el **diseño** con un modelo falso de respuestas guionadas: enrutamiento, confirmación, aislamiento, reintentos, idempotencia, derivación. Determinísticos y gratis. Los **tests de contrato del marketplace corren contra los dos adaptadores** (simulado y Postgres), en un esquema aparte.
-- **Evals (`evals/`, 11 casos):** miden el **comportamiento del LLM real**. Los chequeos son en código y miran el **estado final del marketplace**, no solo el texto: lo que pasó, no lo que el modelo dice que pasó. Dos casos salieron de bugs encontrados probando: sugerencias que inventaban datos y una repregunta después de un "no".
+- **Evals (`evals/`, 12 casos):** miden el **comportamiento del LLM real**. Los chequeos son en código y miran el **estado final del marketplace**, no solo el texto: lo que pasó, no lo que el modelo dice que pasó. Dos casos salieron de bugs encontrados probando: sugerencias que inventaban datos y una repregunta después de un "no".
 
 ## Decisiones principales
 
@@ -169,6 +172,7 @@ Detalle completo en [`diseno.md`](diseno.md).
 7. **Multi-proveedor por configuración:** el modelo se elige con `MODEL`; el grafo no sabe de proveedores. Se usa Gemini 3.5 Flash Lite (tarea acotada, plan gratis); pasar a Claude es cambiar una variable.
 8. **RAG con embeddings y umbral calibrado** en vez de búsqueda por palabras: entiende el significado, y bajo el umbral el agente dice que no sabe en lugar de inventar.
 9. **Postgres para datos y memoria**: el marketplace es un segundo adaptador del mismo puerto (los mismos tests de contrato pasan contra los dos) y las conversaciones se guardan por `seller_id:thread_id`, así un vendedor no puede abrir la de otro. Sin `DATABASE_URL`, todo en memoria.
+10. **Métricas calculadas en código**, con períodos fijos: el modelo explica números exactos, no los calcula.
 
 ## Supuestos y límites
 

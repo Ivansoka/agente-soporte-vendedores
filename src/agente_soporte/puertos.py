@@ -7,6 +7,7 @@ Las tools y el grafo conocen estos contratos; qué adaptador hay del otro lado
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Protocol
 
 from agente_soporte.dominio import Orden, PoliticaEncontrada, Pregunta
@@ -29,6 +30,12 @@ class MarketplaceClient(Protocol):
         ...
 
     def preguntas_pendientes(self, seller_id: str, limit: int = 5) -> list[Pregunta]: ...
+
+    def ordenes_del_periodo(
+        self, seller_id: str, desde: datetime, hasta: datetime
+    ) -> list[Orden]:
+        """Órdenes del vendedor creadas en [desde, hasta). Para métricas."""
+        ...
 
 
 class PolicyRetriever(Protocol):
