@@ -17,6 +17,28 @@ MAX_TOKENS = 16000  # el razonamiento interno del modelo consume de este tope
 MODELO_POR_DEFECTO = "claude-haiku-5-5"
 
 
+# USD por millón de tokens (entrada, salida), precios de lista al 7/12/2026.
+# Gemini en el plan gratis no cobra: es el costo que tendría pagando.
+PRECIOS = {
+    "claude-haiku-5-5": (0.10, 0.50),
+    "claude-sonnet-5-5": (2.00, 10.00),
+    "claude-opus-5-5": (4.00, 20.00),
+    "gemini-3.1-flash-lite": (0.25, 1.50),
+    "gemini-3.5-flash-lite": (0.30, 2.50),
+    "gemini-3.8-flash": (0.75, 3.75),
+    "gemini-4-hydrogen": (1.50, 7.50),
+}
+
+
+def costo_usd(modelo: str, tokens: dict) -> float | None:
+    """Costo estimado de un turno; None si no hay precio o no hay tokens."""
+    precio = PRECIOS.get(modelo)
+    if not precio or not tokens.get("total_tokens", tokens.get("input_tokens")):
+        return None
+    return (tokens.get("input_tokens", 0) * precio[0]
+            + tokens.get("output_tokens", 0) * precio[1]) / 1_000_000
+
+
 class ErrorConfiguracion(Exception):
     """Configuración inválida: se detecta al arrancar, no en el primer mensaje."""
 

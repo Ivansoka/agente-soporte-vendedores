@@ -4,7 +4,7 @@ from io import StringIO
 
 from rich.console import Console
 
-from agente_soporte.cli import CLI, costo_usd
+from agente_soporte.cli import CLI
 from agente_soporte.dominio import EstadoOrden
 from agente_soporte.grafo import Agente
 from agente_soporte.marketplace import MarketplaceSimulado
@@ -61,12 +61,6 @@ def test_ctrl_c_a_mitad_de_turno_arranca_conversacion_limpia():
     out = salida.getvalue()
     assert "Respuesta cancelada" in out and "Chau." in out
     assert cli.thread_id != thread_inicial
-
-
-def test_costo_por_modelo():
-    tokens = {"input_tokens": 1_000_000, "output_tokens": 1_000_000}
-    assert costo_usd("claude-opus-5-5", tokens) == 24.0
-    assert costo_usd("modelo-desconocido", tokens) is None
 
 
 def test_la_cli_registra_cada_turno_en_el_observador():

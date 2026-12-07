@@ -1,6 +1,11 @@
 import pytest
 
-from agente_soporte.modelos import ErrorConfiguracion, crear_modelo, resolver_proveedor
+from agente_soporte.modelos import (
+    ErrorConfiguracion,
+    costo_usd,
+    crear_modelo,
+    resolver_proveedor,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -37,3 +42,11 @@ def test_crea_el_modelo_del_proveedor(monkeypatch, modelo, clave, clase):
     monkeypatch.setenv(clave, "fake")
     llm, _ = crear_modelo(modelo)
     assert type(llm).__name__ == clase
+
+
+def test_costo_por_modelo():
+    tokens = {"input_tokens": 1_000_000, "output_tokens": 1_000_000}
+    assert costo_usd("claude-opus-5-5", tokens) == 24.0
+    assert costo_usd("gemini-3.5-flash-lite", tokens) == 2.8
+    assert costo_usd("modelo-desconocido", tokens) is None
+    assert costo_usd("gemini-3.5-flash-lite", {}) is None

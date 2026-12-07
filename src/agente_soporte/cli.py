@@ -23,30 +23,16 @@ from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.table import Table
 
+from agente_soporte.modelos import costo_usd
 from agente_soporte.grafo import Agente, ConfirmacionPendiente, Respuesta, Resultado
 
 log = logging.getLogger("agente_soporte.cli")
 
-# USD por millón de tokens (entrada, salida). Para la línea de costo por turno.
 class Observador(Protocol):
     """Lo que la CLI necesita de la observabilidad (Langfuse u otra)."""
 
     def registrar(self, resultado: Respuesta, confirmacion: str | None) -> None: ...
 
-
-PRECIOS = {
-    "claude-haiku-5-5": (0.10, 0.50),
-    "claude-sonnet-5-5": (2.00, 10.00),
-    "claude-opus-5-5": (4.00, 20.00),
-}
-
-
-def costo_usd(modelo: str, tokens: dict) -> float | None:
-    precio = PRECIOS.get(modelo)
-    if not precio or not tokens.get("total_tokens", tokens.get("input_tokens")):
-        return None
-    return (tokens.get("input_tokens", 0) * precio[0]
-            + tokens.get("output_tokens", 0) * precio[1]) / 1_000_000
 
 
 def _nuevo_thread() -> str:
